@@ -13,18 +13,18 @@ use rabex::objects::{ClassId, ClassIdType};
 use rustc_hash::FxHashMap;
 use serde_derive::{Deserialize, Serialize};
 
+// not included due to version differences
+// buildTags, isTrial, isDebugBuild, buildGUID, runtimeClassHashes (key `int` or `Type*`), scriptHashes
 #[derive(Debug, Deserialize, Serialize)]
 pub struct BuildSettings {
     pub scenes: Vec<String>,
     pub preloadedPlugins: Vec<String>,
     pub enabledVRDevices: Vec<String>,
-    pub buildTags: Vec<String>,
     pub hasPROVersion: bool,
     pub isNoWatermarkBuild: bool,
     pub isPrototypingBuild: bool,
     pub isEducationalBuild: bool,
     pub isEmbedded: bool,
-    pub isTrial: bool,
     pub hasPublishingRights: bool,
     pub hasShadows: bool,
     pub hasSoftShadows: bool,
