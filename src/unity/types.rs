@@ -290,6 +290,23 @@ pub struct MeshFilter {
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+pub struct TagManager {
+    pub tags: Vec<String>,
+    pub layers: Vec<String>,
+    pub m_SortingLayers: Vec<SortingLayer>,
+    pub m_RenderingLayers: Vec<SortingLayer>,
+}
+impl ClassIdType for TagManager {
+    const CLASS_ID: ClassId = ClassId::TagManager;
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct SortingLayer {
+    pub name: String,
+    pub uniqueID: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
 pub struct MonoManager {
     pub m_RuntimeClassHashes: BTreeMap<i32, [u8; 16]>,
     pub m_Scripts: Vec<TypedPPtr<MonoScript>>,

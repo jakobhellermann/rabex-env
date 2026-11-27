@@ -24,7 +24,9 @@ use crate::addressables::{AddressablesData, ArchivePath};
 use crate::handle::SerializedFileHandle;
 use crate::resolver::{EnvResolver, GameFiles};
 use crate::typetree_generator_cache::TypeTreeGeneratorCache;
-use crate::unity::types::{BuildSettings, MonoManager, MonoScript, PreloadData, ResourceManager};
+use crate::unity::types::{
+    BuildSettings, MonoManager, MonoScript, PreloadData, ResourceManager, TagManager,
+};
 
 /// Owned or mmap-backed bytes
 pub enum Data {
@@ -224,6 +226,15 @@ impl<R: EnvResolver, P: TypeTreeProvider> Environment<R, P> {
         ggm.find_object_of::<MonoManager>()
             .transpose()
             .context("no MonoManager found in globalgamemanagers")
+            .flatten()
+    }
+
+    /// Reads the [`TagManager`] singleton from `globalgamemanagers`
+    pub fn tag_manager(&self) -> Result<TagManager> {
+        let ggm = self.globalgamemanagers()?;
+        ggm.find_object_of::<TagManager>()
+            .transpose()
+            .context("no TagManager found in globalgamemanagers")
             .flatten()
     }
 
