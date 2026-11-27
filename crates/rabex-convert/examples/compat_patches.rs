@@ -1,21 +1,32 @@
 //! Prints the in-place compatibility patches of every bundle in a directory, as
 //! `bundle<TAB>offset<TAB>hex bytes`, and on stderr the rules that couldn't be applied.
 //!
-//! `cargo run --release -p rabex-convert --example compat_patches -- <bundle dir> <source version> <target version>`
-use std::collections::BTreeMap;
+//! `cargo run --release -p rabex-convert --example compat_patches -- <bundle dir> <source version> <target version> [<from id>=<to id>:<to index>]...`
+use std::collections::{BTreeMap, HashMap};
 use std::time::Instant;
 
 use anyhow::{Context, Result};
 use rabex::UnityVersion;
 use rabex::typetree::typetree_cache::sync::TypeTreeCache;
-use rabex_convert::compat::bundle_patches;
+use rabex_convert::compat::{SortingLayer, bundle_patches};
 
 fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let usage = "usage: compat_patches <bundle dir> <source version> <target version>";
+    let usage = "usage: compat_patches <bundle dir> <source version> <target version> [<from>=<to>:<index>]...";
     let dir = args.next().context(usage)?;
     let source: UnityVersion = args.next().context(usage)?.parse()?;
     let target: UnityVersion = args.next().context(usage)?.parse()?;
+    let sorting_layers: HashMap<i32, SortingLayer> = args
+        .map(|pair| {
+            let (from, to) = pair.split_once('=').context(usage)?;
+            let (id, index) = to.split_once(':').context(usage)?;
+            let to = SortingLayer {
+                id: id.parse()?,
+                index: index.parse()?,
+            };
+            Ok((from.parse()?, to))
+        })
+        .collect::<Result<_>>()?;
     let typetrees = TypeTreeCache::embedded();
 
     let mut paths: Vec<_> = std::fs::read_dir(&dir)?
@@ -30,7 +41,7 @@ fn main() -> Result<()> {
     for path in &paths {
         let name = path.file_name().unwrap().to_string_lossy();
         let bundle = unsafe { memmap2::Mmap::map(&std::fs::File::open(path)?)? };
-        let result = bundle_patches(&bundle, &source, &target, &typetrees)
+        let result = bundle_patches(&bundle, &source, &target, &typetrees, &sorting_layers)
             .with_context(|| name.to_string())?;
         for patch in &result.patches {
             let hex: String = patch.bytes.iter().map(|b| format!("{b:02x}")).collect();

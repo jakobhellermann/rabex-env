@@ -164,12 +164,14 @@ fn plan_owner(
 
 /// Byte patches that make the objects of `bundle` readable by `target`, and the rules
 /// that apply but can't be written in place. `source` is what to read the bundle as when
-/// it names no version, as Addressables bundles don't.
+/// it names no version, as Addressables bundles don't. `sorting_layers` maps the source's
+/// sorting layer ids to the target game's layers.
 pub fn bundle_patches<P: TypeTreeProvider>(
     bundle: &[u8],
     source: &UnityVersion,
     target: &UnityVersion,
     typetrees: &P,
+    sorting_layers: &HashMap<i32, SortingLayer>,
 ) -> Result<BundlePatches> {
     let config = ExtractionConfig::default().with_fallback_unity_version(source.clone());
     let reader = BundleFileReader::from_reader(Cursor::new(bundle), &config)?;
@@ -183,7 +185,7 @@ pub fn bundle_patches<P: TypeTreeProvider>(
         let data = reader.read_entry(entry)?;
         let file = SerializedFile::from_reader_with_version(&mut Cursor::new(&*data), source)?;
 
-        let mut plans: HashMap<i32, Option<Compat>> = HashMap::new();
+        let mut plans: HashMap<i32, TypePlan> = HashMap::new();
         for info in file.objects() {
             // scripts' trees have no counterpart in the target's type tree package
             if info.m_ClassID == ClassId::MonoBehaviour {
@@ -202,31 +204,89 @@ pub fn bundle_patches<P: TypeTreeProvider>(
                 if let Some(compat) = &compat {
                     out.unfixable.extend(compat.unfixable.iter().cloned());
                 }
-                slot.insert(compat);
+                slot.insert(TypePlan {
+                    compat,
+                    sorting_layer: SortingLayerFields::of(&from)?,
+                });
             }
 
-            let Some(compat) = &plans[&info.m_TypeID] else {
-                continue;
-            };
-
+            let plan = &plans[&info.m_TypeID];
             let start = info.m_Offset as usize;
             let original = &data[start..start + info.m_Size as usize];
-            let mut object = Cow::Borrowed(original);
-            compat
-                .apply(&mut object, target)
-                .with_context(|| format!("object {} of {}", info.m_PathID, entry.path))?;
+            let context = || format!("object {} of {}", info.m_PathID, entry.path);
 
-            let base = entry.offset as u64 + start as u64;
-            out.patches
-                .extend(diff(original, &object).map(|(offset, bytes)| Patch {
-                    offset: base + offset as u64,
-                    bytes: bytes.to_vec(),
-                }));
+            let mut object = Cow::Borrowed(original);
+            if let Some(compat) = &plan.compat {
+                compat.apply(&mut object, target).with_context(context)?;
+            }
+            if let Some(fields) = &plan.sorting_layer {
+                fields
+                    .remap(&mut object, sorting_layers)
+                    .with_context(context)?;
+            }
+
+            if let Cow::Owned(object) = &object {
+                let base = entry.offset as u64 + start as u64;
+                out.patches
+                    .extend(diff(original, object).map(|(offset, bytes)| Patch {
+                        offset: base + offset as u64,
+                        bytes: bytes.to_vec(),
+                    }));
+            }
         }
     }
 
     out.patches.sort_by_key(|patch| patch.offset);
     Ok(out)
+}
+
+/// A sorting layer of the target game.
+#[derive(Debug, Clone, Copy)]
+pub struct SortingLayer {
+    pub id: i32,
+    /// Its position from the bottom, which renderers store next to the id.
+    pub index: i16,
+}
+
+/// What objects of one type tree need.
+struct TypePlan {
+    compat: Option<Compat>,
+    sorting_layer: Option<SortingLayerFields>,
+}
+
+/// `m_SortingLayerID` and, except in `Canvas`, the index `m_SortingLayer` after it.
+struct SortingLayerFields(Fields);
+
+impl SortingLayerFields {
+    fn of(tree: &TypeTreeNode) -> Result<Option<Self>> {
+        let has = |name: &str| tree.children.iter().any(|field| field.m_Name == name);
+        if !has("m_SortingLayerID") {
+            return Ok(None);
+        }
+
+        let mut paths = vec!["m_SortingLayerID".parse()?];
+        if has("m_SortingLayer") {
+            paths.push("m_SortingLayer".parse()?);
+        }
+        Ok(Some(SortingLayerFields(Fields::at(tree, &paths)?)))
+    }
+
+    fn remap(&self, object: &mut Cow<'_, [u8]>, layers: &HashMap<i32, SortingLayer>) -> Result<()> {
+        self.0.rewrite(object, |values| {
+            let Scalar::Int(id) = values[0] else {
+                bail!("m_SortingLayerID is {:?}", values[0]);
+            };
+            let Some(to) = layers.get(&i32::try_from(id)?) else {
+                return Ok(());
+            };
+
+            values[0] = Scalar::Int(to.id.into());
+            if let Some(index) = values.get_mut(1) {
+                *index = Scalar::Int(to.index.into());
+            }
+            Ok(())
+        })
+    }
 }
 
 #[derive(Debug, Default)]
@@ -481,6 +541,71 @@ mod tests {
             compat.unfixable(),
             ["Rigidbody2D.m_LinearDrag: renamed from m_LinearDamping"]
         );
+        Ok(())
+    }
+
+    fn layers() -> HashMap<i32, SortingLayer> {
+        HashMap::from([(7, SortingLayer { id: 1000, index: 3 })])
+    }
+
+    #[test]
+    fn a_renderer_gets_the_id_and_index_of_the_target_layer() -> Result<()> {
+        let tree = node(
+            "SpriteRenderer",
+            "Base",
+            vec![
+                vector("m_Materials", leaf("int", "data")),
+                leaf("int", "m_SortingLayerID"),
+                leaf("SInt16", "m_SortingLayer"),
+                leaf("SInt16", "m_SortingOrder"),
+            ],
+        );
+        let fields = SortingLayerFields::of(&tree)?.expect("the renderer has a sorting layer");
+
+        #[rustfmt::skip]
+        let object = [
+            1, 0, 0, 0, 9, 0, 0, 0, // m_Materials: [9]
+            7, 0, 0, 0,             // m_SortingLayerID
+            1, 0,                   // m_SortingLayer
+            5, 0,                   // m_SortingOrder
+        ];
+        let mut patched = Cow::Borrowed(&object[..]);
+        fields.remap(&mut patched, &layers())?;
+        #[rustfmt::skip]
+        assert_eq!(*patched, [
+            1, 0, 0, 0, 9, 0, 0, 0,
+            0xe8, 0x03, 0, 0,
+            3, 0,
+            5, 0,
+        ]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_canvas_gets_only_the_id() -> Result<()> {
+        let tree = node(
+            "Canvas",
+            "Base",
+            vec![leaf("int", "m_RenderMode"), leaf("int", "m_SortingLayerID")],
+        );
+        let fields = SortingLayerFields::of(&tree)?.expect("the canvas has a sorting layer");
+
+        let object = [2, 0, 0, 0, 7, 0, 0, 0];
+        let mut patched = Cow::Borrowed(&object[..]);
+        fields.remap(&mut patched, &layers())?;
+        assert_eq!(*patched, [2, 0, 0, 0, 0xe8, 0x03, 0, 0]);
+        Ok(())
+    }
+
+    #[test]
+    fn an_unmapped_layer_stays() -> Result<()> {
+        let tree = node("Canvas", "Base", vec![leaf("int", "m_SortingLayerID")]);
+        let fields = SortingLayerFields::of(&tree)?.expect("the canvas has a sorting layer");
+
+        let object = [8, 0, 0, 0];
+        let mut patched = Cow::Borrowed(&object[..]);
+        fields.remap(&mut patched, &layers())?;
+        assert!(matches!(patched, Cow::Borrowed(_)));
         Ok(())
     }
 
