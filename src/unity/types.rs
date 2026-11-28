@@ -294,7 +294,7 @@ pub struct TagManager {
     pub tags: Vec<String>,
     pub layers: Vec<String>,
     pub m_SortingLayers: Vec<SortingLayer>,
-    pub m_RenderingLayers: Vec<SortingLayer>,
+    pub m_RenderingLayers: Vec<String>,
 }
 impl ClassIdType for TagManager {
     const CLASS_ID: ClassId = ClassId::TagManager;
