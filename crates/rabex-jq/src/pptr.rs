@@ -10,6 +10,9 @@ use rabex_env::rabex::objects::pptr::{FileId, PathId};
 use rabex_env::rabex::typetree::TypeTreeProvider;
 use rabex_env::resolver::EnvResolver;
 
+use crate::enrich::bundle_label;
+use crate::scenes::SceneIndex;
+
 /// A PPtr resolved to the file it lives in (an external name, or the local file) plus its path id —
 /// extracted back out of the `{file, path_id, ..}` object [`qualify_pptrs`] produces.
 pub struct QualifiedPPtr {
@@ -51,12 +54,22 @@ pub fn qualify_pptrs<R: EnvResolver, P: TypeTreeProvider>(
     file: &SerializedFileHandle<'_, R, P>,
     value: &mut Val,
 ) -> Result<()> {
+    qualify_pptrs_in(file_path, file, None, value)
+}
+
+/// [`qualify_pptrs`], additionally tagging each pptr with the `scene` and `bundle` when possible.
+pub(crate) fn qualify_pptrs_in<R: EnvResolver, P: TypeTreeProvider>(
+    file_path: &str,
+    file: &SerializedFileHandle<'_, R, P>,
+    scenes: Option<&SceneIndex>,
+    value: &mut Val,
+) -> Result<()> {
     *value = match value {
         Val::Arr(values) => {
             let values = Rc::get_mut(values).unwrap();
             return values
                 .iter_mut()
-                .try_for_each(|x| qualify_pptrs(file_path, file, x));
+                .try_for_each(|x| qualify_pptrs_in(file_path, file, scenes, x));
         }
         Val::Obj(map) => {
             let map = Rc::get_mut(map).unwrap();
@@ -77,7 +90,7 @@ pub fn qualify_pptrs<R: EnvResolver, P: TypeTreeProvider>(
                         };
 
                         let mut obj = jaq_json::Map::default();
-                        obj.insert("file".to_string().into(), pptr_file.into());
+                        obj.insert("file".to_string().into(), pptr_file.clone().into());
                         obj.insert("path_id".to_string().into(), path_id.into());
                         // Best-effort: reading the target's class is what makes
                         // `select(.m_Father.class_id == "Transform")` work, but a broken ref must
@@ -89,6 +102,12 @@ pub fn qualify_pptrs<R: EnvResolver, P: TypeTreeProvider>(
                                 format!("{class_id:?}").into(),
                             );
                         }
+                        if let Some(scene) = scenes.and_then(|s| s.scene_of(&pptr_file)) {
+                            obj.insert("scene".to_string().into(), scene.to_owned().into());
+                        }
+                        if let Some(bundle) = bundle_label(&pptr_file, file.env) {
+                            obj.insert("bundle".to_string().into(), bundle.into());
+                        }
                         Val::Obj(Rc::new(obj))
                     }
                     None => Val::Null,
@@ -96,7 +115,7 @@ pub fn qualify_pptrs<R: EnvResolver, P: TypeTreeProvider>(
             } else {
                 return map
                     .values_mut()
-                    .try_for_each(|x| qualify_pptrs(file_path, file, x));
+                    .try_for_each(|x| qualify_pptrs_in(file_path, file, scenes, x));
             }
         }
         _ => return Ok(()),

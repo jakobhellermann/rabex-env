@@ -92,6 +92,14 @@ impl SceneIndex {
         })
     }
 
+    #[cfg(test)]
+    pub(crate) fn from_levels(levels: &[&str]) -> Self {
+        SceneIndex {
+            levels: levels.iter().map(|&s| s.to_owned()).collect(),
+            cab_to_scene: HashMap::new(),
+        }
+    }
+
     /// Every scene name known to the index (built-in first, then addressables; addressables names
     /// may repeat, once per CAB). Mainly for tests / listing.
     pub fn scene_names(&self) -> impl Iterator<Item = &str> {

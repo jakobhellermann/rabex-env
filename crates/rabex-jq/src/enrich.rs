@@ -5,13 +5,14 @@ use std::path::Path;
 
 use anyhow::Result;
 use jaq_json::{Rc, Val};
+use rabex_env::Environment;
 use rabex_env::addressables::ArchivePath;
 use rabex_env::handle::SerializedFileHandle;
 use rabex_env::rabex::typetree::TypeTreeProvider;
 use rabex_env::resolver::EnvResolver;
 use rabex_env::unity::types::MonoScript;
 
-use crate::pptr::qualify_pptrs;
+use crate::pptr::qualify_pptrs_in;
 use crate::scenes::SceneIndex;
 
 /// Extra context for [`enrich`]. Both fields are optional; leave them unset for a bare object.
@@ -45,14 +46,15 @@ pub fn enrich<R: EnvResolver, P: TypeTreeProvider>(
     file: &SerializedFileHandle<'_, R, P>,
     opts: Enrich<'_>,
 ) -> Result<()> {
-    qualify_pptrs(path, file, value)?;
+    qualify_pptrs_in(path, file, opts.scenes, value)?;
 
     let Val::Obj(obj) = value else {
         return Ok(());
     };
     let mut map = Rc::into_inner(std::mem::take(obj)).expect("no other references to the object");
 
-    map.insert("_file".to_string().into(), file_label(path, file).into());
+    let file_label = bundle_label(path, file.env).unwrap_or_else(|| path.to_owned());
+    map.insert("_file".to_string().into(), file_label.into());
 
     if let Some(scene) = opts.scenes.and_then(|s| s.scene_of(path)) {
         map.insert("_scene".to_string().into(), scene.to_owned().into());
@@ -73,28 +75,26 @@ pub fn enrich<R: EnvResolver, P: TypeTreeProvider>(
     Ok(())
 }
 
-/// The `_file` value: an addressables CAB rewritten to its bundle path, else `path` unchanged.
-fn file_label<R: EnvResolver, P: TypeTreeProvider>(
+/// The owning bundle's path for an addressables CAB `path`
+/// or `None` if `path` isn't an addressables CAB.
+pub(crate) fn bundle_label<R: EnvResolver, P: TypeTreeProvider>(
     path: &str,
-    file: &SerializedFileHandle<'_, R, P>,
-) -> String {
-    if let Ok(Some(cab)) = ArchivePath::try_parse(Path::new(path))
-        && let Ok(Some(aa)) = file.env.addressables()
-        && let Some(bundle) = aa.cab_to_bundle.get(cab.bundle)
-    {
-        let mut label = bundle.display().to_string();
-        if cab.bundle != cab.file {
-            let _ = write!(&mut label, " ({})", cab.file);
-        }
-        return label;
+    env: &Environment<R, P>,
+) -> Option<String> {
+    let cab = ArchivePath::try_parse(Path::new(path)).ok()??;
+    let aa = env.addressables().ok()??;
+    let bundle = aa.cab_to_bundle.get(cab.bundle)?;
+    let mut label = bundle.display().to_string();
+    if cab.bundle != cab.file {
+        let _ = write!(&mut label, " ({})", cab.file);
     }
-    path.to_owned()
+    Some(label)
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Enrich, enrich};
-    use crate::{QueryRunner, qualify_pptrs};
+    use crate::{QueryRunner, SceneIndex, qualify_pptrs};
     use jaq_json::Val;
     use rabex_env::unity::types::MonoBehaviour;
     use rabex_env_testkit::{scene_with_script_component, with_handle};
@@ -151,6 +151,32 @@ mod tests {
             assert_eq!(
                 query(file.env, "._asm", &mb),
                 vec![val(r#""Assembly-CSharp.dll""#)]
+            );
+        });
+    }
+
+    #[test]
+    fn pptrs_carry_the_scene_of_their_target_file() {
+        let (bytes, go_id, _) = scene_with_script_component("Hero", "HeroController");
+        with_handle("level0", bytes, |file| {
+            let scenes = SceneIndex::from_levels(&["Boot"]);
+            let mut go = file.object_at::<Val>(go_id).unwrap().read().unwrap();
+            enrich(
+                &mut go,
+                "level0",
+                file,
+                Enrich {
+                    scenes: Some(&scenes),
+                    script: None,
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                query(file.env, ".m_Component[0].component", &go),
+                vec![val(&format!(
+                    r#"{{ "file": "level0", "path_id": {}, "class_id": "Transform", "scene": "Boot" }}"#,
+                    go_id + 1
+                ))],
             );
         });
     }
