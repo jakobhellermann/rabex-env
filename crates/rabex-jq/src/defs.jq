@@ -5,15 +5,12 @@ def filterkeys(text): with_entries(select(.key | contains(text)));
 def go: .m_GameObject | deref;
 def name: if .m_Name != "" then .m_Name else go | .m_Name end;
 
-# monobehaviour
-def script_name: .m_Script | deref | .m_ClassName;
-
 # game object
 def components: .m_Component[].component;
 def components(class_id): components | select(.class_id == class_id) | deref;
 def scripts: components("MonoBehaviour");
 def transform: components("Transform");
-def scripts(name): components("MonoBehaviour") | select(script_name == name);
+def scripts(name): components | select(.class_id == "MonoBehaviour") | select(script_name == name) | deref;
 
 # vector / quaternion math (Vector3 {x,y,z}, Quaternion {x,y,z,w})
 def v3add($a; $b): {x: ($a.x + $b.x), y: ($a.y + $b.y), z: ($a.z + $b.z)};

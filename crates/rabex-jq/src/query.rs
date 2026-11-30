@@ -7,14 +7,15 @@ use jaq_core::{Cv, DataT, Filter, Lut, ValXs, Vars, data, load, unwrap_valr};
 use jaq_json::Val;
 use jaq_std::input::{self, Inputs};
 use rabex_env::Environment;
-use rabex_env::rabex::objects::PPtr;
+use rabex_env::rabex::objects::{PPtr, TypedPPtr};
 use rabex_env::rabex::tpk::TpkTypeTreeBlob;
 use rabex_env::rabex::typetree::TypeTreeProvider;
 use rabex_env::rabex::typetree::typetree_cache::sync::TypeTreeCache;
 use rabex_env::resolver::{EnvResolver, GameFiles};
+use rabex_env::unity::types::MonoScript;
 
 use crate::enrich::{Enrich, enrich};
-use crate::pptr::QualifiedPPtr;
+use crate::pptr::{QualifiedPPtr, field};
 
 /// Capability trait giving a jaq run's context access to the [`Environment`], so the native `deref`
 /// filter can resolve PPtrs without a process-global. Mirrors how jaq-core exposes the `Lut` via
@@ -25,6 +26,9 @@ pub trait HasEnv<'a, R, P> {
 }
 
 fn deref<R: EnvResolver, P: TypeTreeProvider>(env: &Environment<R, P>, pptr: Val) -> Result<Val> {
+    if pptr == Val::Null {
+        return Ok(Val::Null);
+    }
     let qualified = QualifiedPPtr::from_val(&pptr)?;
 
     let file = env
@@ -67,16 +71,68 @@ where
     Box::new(core::iter::once(obj))
 }
 
+/// The script class name of a MonoBehaviour.
+/// Accepts a MonoBehaviour object or a pptr to it.
+fn script_name<R: EnvResolver, P: TypeTreeProvider>(
+    env: &Environment<R, P>,
+    v: Val,
+) -> Result<Val> {
+    if v == Val::Null {
+        return Ok(Val::Null);
+    }
+    let m_script = match &v {
+        Val::Obj(map) => field(map, "m_Script").cloned(),
+        _ => None,
+    };
+    let script = match m_script {
+        Some(Val::Null) => None,
+        Some(m_script) => {
+            let qualified = QualifiedPPtr::from_val(&m_script)?;
+            let file = env.load_serialized(&qualified.file)?;
+            Some(file.deref_read(TypedPPtr::<MonoScript>::local(qualified.path_id))?)
+        }
+        None => {
+            let qualified = QualifiedPPtr::from_val(&v)?;
+            let file = env.load_serialized(&qualified.file)?;
+            file.deref(PPtr::local(qualified.path_id).typed::<()>())?
+                .mono_script()?
+        }
+    };
+    Ok(script.map_or(Val::Null, |s| s.m_ClassName.into()))
+}
+
+fn script_name_native<'a, R, P>(cv: Cv<'a, DataKind<R, P>>) -> ValXs<'a, Val>
+where
+    R: EnvResolver + 'static,
+    P: TypeTreeProvider + 'static,
+{
+    let (ctx, val) = cv;
+    let env = ctx.data().env();
+    let name = script_name(env, val).map_err(|e| {
+        jaq_core::Exn::from(jaq_core::Error::str(format!(
+            "Cannot call `script_name`: {e}"
+        )))
+    });
+    Box::new(core::iter::once(name))
+}
+
 fn funs<R, P>() -> impl Iterator<Item = jaq_core::native::Fun<DataKind<R, P>>>
 where
     R: EnvResolver + 'static,
     P: TypeTreeProvider + 'static,
 {
-    [(
-        "deref",
-        vec![].into_boxed_slice(),
-        jaq_core::Native::new(|cv| deref_native::<R, P>(cv)),
-    )]
+    [
+        (
+            "deref",
+            vec![].into_boxed_slice(),
+            jaq_core::Native::new(|cv| deref_native::<R, P>(cv)),
+        ),
+        (
+            "script_name",
+            vec![].into_boxed_slice(),
+            jaq_core::Native::new(|cv| script_name_native::<R, P>(cv)),
+        ),
+    ]
     .into_iter()
 }
 
@@ -259,6 +315,12 @@ mod tests {
             run(".[] | nonnull", "[1, null, 2]"),
             vec![val("1"), val("2")]
         );
+    }
+
+    #[test]
+    fn deref_and_script_name_of_null_are_null() {
+        assert_eq!(run("deref", "null"), vec![val("null")]);
+        assert_eq!(run("script_name", "null"), vec![val("null")]);
     }
 
     #[test]
