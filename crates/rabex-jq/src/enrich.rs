@@ -8,34 +8,31 @@ use jaq_json::{Rc, Val};
 use rabex_env::Environment;
 use rabex_env::addressables::ArchivePath;
 use rabex_env::handle::SerializedFileHandle;
+use rabex_env::rabex::objects::PPtr;
+use rabex_env::rabex::objects::pptr::PathId;
 use rabex_env::rabex::typetree::TypeTreeProvider;
 use rabex_env::resolver::EnvResolver;
 use rabex_env::unity::types::MonoScript;
 
-use crate::pptr::qualify_pptrs_in;
+use crate::pptr::{QualifyOptions, qualify_pptr, qualify_pptrs};
 use crate::scenes::SceneIndex;
 
 /// Extra context for [`enrich`]. Both fields are optional; leave them unset for a bare object.
 #[derive(Default, Clone, Copy)]
 pub struct Enrich<'a> {
-    /// Resolves `_scene`. Build one [`SceneIndex`] per env and reuse it across objects.
+    /// Tags `_self` and every pptr with the `scene` of its file.
     pub scenes: Option<&'a SceneIndex>,
     /// The object's `MonoScript`, for `_type` / `_asm`. Only meaningful for MonoBehaviours.
     pub script: Option<&'a MonoScript>,
 }
 
-/// Enrich a freshly-read object `value` in place so jq queries can navigate it. Given `path` (the
-/// file the object was read from) and its `file` handle, this does exactly:
+/// Enrich a freshly-read object `value` (path id `path_id` in the file at `path`) in place so jq
+/// queries can navigate it:
 ///
-/// - **PPtrs** — every `{m_FileID, m_PathID}` anywhere in the object becomes `{file, path_id,
-///   class_id?}`, the shape the `deref` builtin follows. `m_FileID` is resolved against `file`'s
-///   externals, so refs into other files — including addressables `archive:/…` bundles — qualify
-///   too. A null pptr becomes `null`; `class_id` is best-effort (see [`qualify_pptrs`]).
-/// - **`_file`** — the path the object was read from. For an addressables CAB it is rewritten to
-///   the owning bundle's path (with the inner file in parens when it differs), matching what the
-///   rest of the tooling shows; otherwise it is `path` verbatim.
-/// - **`_scene`** — the scene name, when `opts.scenes` is set and `path` belongs to a scene
-///   (built-in `levelN` or an addressables scene bundle). Absent otherwise.
+/// - **PPtrs** — every `{m_FileID, m_PathID}` anywhere in the object becomes a qualified pptr, the
+///   shape the `deref` builtin follows (see [`qualify_pptrs`](crate::qualify_pptrs)).
+/// - **`_self`** — the qualified pptr of the object itself, so it can be `deref`ed or `path`ed
+///   again and carries its file, `scene` and `bundle`.
 /// - **`_type`, `_asm`** — the script's full type name and assembly, when `opts.script` is set
 ///   (i.e. for a MonoBehaviour). Absent otherwise.
 ///
@@ -43,22 +40,22 @@ pub struct Enrich<'a> {
 pub fn enrich<R: EnvResolver, P: TypeTreeProvider>(
     value: &mut Val,
     path: &str,
+    path_id: PathId,
     file: &SerializedFileHandle<'_, R, P>,
     opts: Enrich<'_>,
 ) -> Result<()> {
-    qualify_pptrs_in(path, file, opts.scenes, value)?;
+    let qualify = QualifyOptions {
+        scenes: opts.scenes,
+    };
+    qualify_pptrs(path, file, &qualify, value)?;
 
     let Val::Obj(obj) = value else {
         return Ok(());
     };
     let mut map = Rc::into_inner(std::mem::take(obj)).expect("no other references to the object");
 
-    let file_label = bundle_label(path, file.env).unwrap_or_else(|| path.to_owned());
-    map.insert("_file".to_string().into(), file_label.into());
-
-    if let Some(scene) = opts.scenes.and_then(|s| s.scene_of(path)) {
-        map.insert("_scene".to_string().into(), scene.to_owned().into());
-    }
+    let this = qualify_pptr(path, file, &qualify, PPtr::local(path_id))?;
+    map.insert("_self".to_string().into(), this);
 
     if let Some(script) = opts.script {
         map.insert(
@@ -94,87 +91,74 @@ pub(crate) fn bundle_label<R: EnvResolver, P: TypeTreeProvider>(
 #[cfg(test)]
 mod tests {
     use super::{Enrich, enrich};
-    use crate::{QueryRunner, SceneIndex, qualify_pptrs};
+    use crate::{QualifyOptions, QueryRunner, SceneIndex, qualify_pptrs};
     use jaq_json::Val;
+    use rabex_env::Environment;
+    use rabex_env::resolver::MemResolver;
     use rabex_env::unity::types::MonoBehaviour;
-    use rabex_env_testkit::{scene_with_script_component, with_handle};
+    use rabex_env_testkit::{Flat, scene_with_script_component, with_handle};
 
     fn val(s: &str) -> Val {
         jaq_json::read::parse_single(s.as_bytes()).unwrap()
     }
 
     /// Enriched values are asserted through the query engine, which is how they're actually used.
-    fn query(
-        env: &rabex_env::Environment<rabex_env::resolver::MemResolver>,
-        q: &str,
-        v: &Val,
-    ) -> Vec<Val> {
+    fn query(env: &Environment<MemResolver>, q: &str, v: &Val) -> Vec<Val> {
         QueryRunner::new(q).unwrap().exec(env, v.clone()).unwrap()
     }
 
     #[test]
-    fn qualifies_pptrs_and_tags_file_and_type() {
+    fn qualifies_pptrs_and_tags_self_and_type() {
         let (bytes, go_id, mb_id) = scene_with_script_component("Hero", "HeroController");
         with_handle("level0", bytes, |file| {
-            // GameObject: no script, so just `_file` + qualified component pptrs.
             let mut go = file.object_at::<Val>(go_id).unwrap().read().unwrap();
-            enrich(&mut go, "level0", file, Enrich::default()).unwrap();
-            assert_eq!(query(file.env, "._file", &go), vec![val(r#""level0""#)]);
-            // m_Component[].component pptrs became {file, path_id, class_id}: first is the Transform.
+            enrich(&mut go, "level0", go_id, file, Enrich::default()).unwrap();
+            assert_eq!(
+                query(file.env, "._self", &go),
+                vec![val(&format!(
+                    r#"{{ "file": "level0", "path_id": {go_id}, "class_id": "GameObject" }}"#
+                ))],
+            );
             assert_eq!(
                 query(file.env, ".m_Component[0].component.class_id", &go),
                 vec![val(r#""Transform""#)],
             );
             assert_eq!(query(file.env, "._type", &go), vec![val("null")]);
 
-            // MonoBehaviour: passing its script tags `_type` / `_asm`.
             let script = file
                 .object_at::<MonoBehaviour>(mb_id)
                 .unwrap()
                 .mono_script()
                 .unwrap();
             let mut mb = file.object_at::<Val>(mb_id).unwrap().read().unwrap();
-            enrich(
-                &mut mb,
-                "level0",
-                file,
-                Enrich {
-                    scenes: None,
-                    script: script.as_ref(),
-                },
-            )
-            .unwrap();
+            let opts = Enrich {
+                scenes: None,
+                script: script.as_ref(),
+            };
+            enrich(&mut mb, "level0", mb_id, file, opts).unwrap();
             assert_eq!(
-                query(file.env, "._type", &mb),
-                vec![val(r#""HeroController""#)]
-            );
-            assert_eq!(
-                query(file.env, "._asm", &mb),
-                vec![val(r#""Assembly-CSharp.dll""#)]
+                query(file.env, "[._type, ._asm]", &mb),
+                vec![val(r#"["HeroController", "Assembly-CSharp.dll"]"#)]
             );
         });
     }
 
     #[test]
-    fn pptrs_carry_the_scene_of_their_target_file() {
+    fn self_and_pptrs_carry_the_scene_of_their_file() {
         let (bytes, go_id, _) = scene_with_script_component("Hero", "HeroController");
         with_handle("level0", bytes, |file| {
             let scenes = SceneIndex::from_levels(&["Boot"]);
             let mut go = file.object_at::<Val>(go_id).unwrap().read().unwrap();
-            enrich(
-                &mut go,
-                "level0",
-                file,
-                Enrich {
-                    scenes: Some(&scenes),
-                    script: None,
-                },
-            )
-            .unwrap();
+            let opts = Enrich {
+                scenes: Some(&scenes),
+                script: None,
+            };
+            enrich(&mut go, "level0", go_id, file, opts).unwrap();
             assert_eq!(
-                query(file.env, ".m_Component[0].component", &go),
+                query(file.env, "[._self, .m_Component[0].component]", &go),
                 vec![val(&format!(
-                    r#"{{ "file": "level0", "path_id": {}, "class_id": "Transform", "scene": "Boot" }}"#,
+                    r#"[{{ "file": "level0", "path_id": {go_id}, "class_id": "GameObject", "scene": "Boot" }},
+                        {{ "file": "level0", "path_id": {}, "class_id": "Transform", "scene": "Boot" }}]"#,
                     go_id + 1
                 ))],
             );
@@ -182,18 +166,33 @@ mod tests {
     }
 
     #[test]
+    fn script_name_of_an_object_and_of_pptrs() {
+        let (bytes, _, mb_id) = scene_with_script_component("Hero", "HeroController");
+        with_handle("level0", bytes, |file| {
+            let mut mb = file.object_at::<Val>(mb_id).unwrap().read().unwrap();
+            enrich(&mut mb, "level0", mb_id, file, Enrich::default()).unwrap();
+            // The behaviour itself, a pptr to it, and a pptr to a Transform, which has no script.
+            assert_eq!(
+                query(
+                    file.env,
+                    "[script_name, (._self | script_name), (.m_GameObject | deref | .m_Component[0].component | script_name)]",
+                    &mb
+                ),
+                vec![val(r#"["HeroController", "HeroController", null]"#)],
+            );
+        });
+    }
+
+    #[test]
     fn dangling_ref_qualifies_without_class_id_and_does_not_fail() {
-        let (bytes, _) = rabex_env_testkit::Flat::new(&["Root"]).write();
+        let (bytes, _) = Flat::new(&["Root"]).write();
         with_handle("level0", bytes, |file| {
             // A local pptr to a path id that doesn't exist.
             let mut v = val(r#"{ "ref": { "m_FileID": 0, "m_PathID": 999999 } }"#);
-            qualify_pptrs("level0", file, &mut v).unwrap();
-            assert_eq!(query(file.env, ".ref.file", &v), vec![val(r#""level0""#)]);
-            assert_eq!(query(file.env, ".ref.path_id", &v), vec![val("999999")]);
-            // class_id couldn't resolve, so the key is simply absent.
+            qualify_pptrs("level0", file, &QualifyOptions::default(), &mut v).unwrap();
             assert_eq!(
-                query(file.env, ".ref | has(\"class_id\")", &v),
-                vec![val("false")]
+                query(file.env, ".ref", &v),
+                vec![val(r#"{ "file": "level0", "path_id": 999999 }"#)]
             );
         });
     }

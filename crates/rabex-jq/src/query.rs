@@ -7,12 +7,11 @@ use jaq_core::{Cv, DataT, Filter, Lut, ValXs, Vars, data, load, unwrap_valr};
 use jaq_json::Val;
 use jaq_std::input::{self, Inputs};
 use rabex_env::Environment;
-use rabex_env::rabex::objects::{PPtr, TypedPPtr};
+use rabex_env::rabex::objects::PPtr;
 use rabex_env::rabex::tpk::TpkTypeTreeBlob;
 use rabex_env::rabex::typetree::TypeTreeProvider;
 use rabex_env::rabex::typetree::typetree_cache::sync::TypeTreeCache;
 use rabex_env::resolver::{EnvResolver, GameFiles};
-use rabex_env::unity::types::MonoScript;
 
 use crate::enrich::{Enrich, enrich};
 use crate::pptr::{QualifiedPPtr, field};
@@ -47,6 +46,7 @@ fn deref<R: EnvResolver, P: TypeTreeProvider>(env: &Environment<R, P>, pptr: Val
     enrich(
         &mut value,
         &qualified.file,
+        qualified.path_id,
         &file,
         Enrich {
             scenes: None,
@@ -71,8 +71,17 @@ where
     Box::new(core::iter::once(obj))
 }
 
-/// The script class name of a MonoBehaviour.
-/// Accepts a MonoBehaviour object or a pptr to it.
+/// The qualified pptr `v` stands for: an enriched object's `_self`, or `v` itself.
+fn target_pptr(v: &Val) -> Result<QualifiedPPtr> {
+    let this = match v {
+        Val::Obj(map) => field(map, "_self"),
+        _ => None,
+    };
+    QualifiedPPtr::from_val(this.unwrap_or(v))
+}
+
+/// The script class name of a MonoBehaviour, given a qualified PPtr to it or an enriched object,
+/// read without deserializing the behaviour. `null` if it has none.
 fn script_name<R: EnvResolver, P: TypeTreeProvider>(
     env: &Environment<R, P>,
     v: Val,
@@ -80,24 +89,11 @@ fn script_name<R: EnvResolver, P: TypeTreeProvider>(
     if v == Val::Null {
         return Ok(Val::Null);
     }
-    let m_script = match &v {
-        Val::Obj(map) => field(map, "m_Script").cloned(),
-        _ => None,
-    };
-    let script = match m_script {
-        Some(Val::Null) => None,
-        Some(m_script) => {
-            let qualified = QualifiedPPtr::from_val(&m_script)?;
-            let file = env.load_serialized(&qualified.file)?;
-            Some(file.deref_read(TypedPPtr::<MonoScript>::local(qualified.path_id))?)
-        }
-        None => {
-            let qualified = QualifiedPPtr::from_val(&v)?;
-            let file = env.load_serialized(&qualified.file)?;
-            file.deref(PPtr::local(qualified.path_id).typed::<()>())?
-                .mono_script()?
-        }
-    };
+    let target = target_pptr(&v)?;
+    let file = env.load_serialized(&target.file)?;
+    let script = file
+        .deref(PPtr::local(target.path_id).typed::<()>())?
+        .mono_script()?;
     Ok(script.map_or(Val::Null, |s| s.m_ClassName.into()))
 }
 
