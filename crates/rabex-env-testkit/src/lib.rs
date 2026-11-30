@@ -112,15 +112,11 @@ pub fn add_scripted_mb(
 ) -> (PathId, PathId) {
     let script_id = sfb.add_object(&monoscript(script_class)).unwrap();
 
-    // Stamp the embedded MonoBehaviour type tree's root with the script class name so
-    // `SerializedFileHandle::read` deserializes straight off it instead of regenerating it from the
-    // script assembly (an in-memory fixture has none).
-    let mut mb_tt = sfb
+    let mb_tt = sfb
         .typetree_provider
         .get_typetree_node(ClassId::MonoBehaviour, sfb.unity_version())
         .expect("embedded TPK has MonoBehaviour")
         .into_owned();
-    mb_tt.m_Type = script_class.to_owned();
 
     let mb_type = sfb.add_monobehaviour_type(PPtr::local(script_id), Some(mb_tt));
     let mb_id = sfb

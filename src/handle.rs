@@ -247,14 +247,20 @@ impl<'a, T, R, P> ObjectRefHandle<'a, T, R, P> {
 }
 
 impl<'a, T, R: EnvResolver, P: TypeTreeProvider> ObjectRefHandle<'a, T, R, P> {
+    fn needs_script_typetree(&self) -> bool {
+        self.object.info.m_ClassID == ClassId::MonoBehaviour
+            && self
+                .file
+                .file
+                .get_embedded_typetree(self.object.info.m_TypeID)
+                .is_none()
+    }
+
     pub fn read(&self) -> Result<T>
     where
         T: for<'de> Deserialize<'de>,
     {
-        if self.object.info.m_ClassID == ClassId::MonoBehaviour
-            && let Ok(tt) = &self.object.tt
-            && tt.m_Type == "MonoBehaviour"
-        {
+        if self.needs_script_typetree() {
             let with_tt = self.load_typetree()?;
             return Ok(with_tt.object.read(&mut self.file.reader())?);
         }
