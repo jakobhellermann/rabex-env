@@ -22,18 +22,21 @@ impl QualifiedPPtr {
         let Val::Obj(map) = v else {
             return Err(anyhow!("expected a PPtr object, found {v}"));
         };
-        let field = |name: &[u8]| map.iter().find(|(k, _)| k.as_utf8_bytes() == Some(name));
-        let file = field(b"file")
-            .and_then(|(_, v)| v.as_utf8_bytes())
+        let file = field(map, "file")
+            .and_then(|v| v.as_utf8_bytes())
             .context("PPtr missing string field `file`")?;
-        let path_id = field(b"path_id")
-            .and_then(|(_, v)| v.as_isize())
+        let path_id = field(map, "path_id")
+            .and_then(|v| v.as_isize())
             .context("PPtr missing integer field `path_id`")?;
         Ok(QualifiedPPtr {
             file: String::from_utf8_lossy(file).into_owned(),
             path_id: path_id as PathId,
         })
     }
+}
+
+pub(crate) fn field<'a>(map: &'a jaq_json::Map, key: &str) -> Option<&'a Val> {
+    map.get(&Val::from(key.to_owned()))
 }
 
 /// Recursively rewrite every `{m_FileID, m_PathID}` in `value`:
@@ -59,14 +62,8 @@ pub fn qualify_pptrs<R: EnvResolver, P: TypeTreeProvider>(
             let map = Rc::get_mut(map).unwrap();
 
             if map.len() == 2
-                && let Some(file_id) = map
-                    .iter()
-                    .find(|x| x.0.as_utf8_bytes() == Some(b"m_FileID"))
-                    .and_then(|(_, x)| x.as_isize())
-                && let Some(path_id) = map
-                    .iter()
-                    .find(|x| x.0.as_utf8_bytes() == Some(b"m_PathID"))
-                    .and_then(|(_, x)| x.as_isize())
+                && let Some(file_id) = field(map, "m_FileID").and_then(|x| x.as_isize())
+                && let Some(path_id) = field(map, "m_PathID").and_then(|x| x.as_isize())
             {
                 match PPtr::new(FileId::new(file_id as i32), path_id as PathId).optional() {
                     Some(pptr) => {
