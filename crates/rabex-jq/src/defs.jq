@@ -51,10 +51,6 @@ def path_components: parent as $parent |
     if $parent == null then [name]
     else ($parent | path_components) + [name]
     end;
-def path: parent as $parent |
-    if $parent == null then name
-    else ($parent | path) + "/" + name
-    end;
 
 def fsm: scripts("PlayMakerFSM");
 

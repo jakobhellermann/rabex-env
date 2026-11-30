@@ -7,24 +7,69 @@ use jaq_core::{Cv, DataT, Filter, Lut, ValXs, Vars, data, load, unwrap_valr};
 use jaq_json::Val;
 use jaq_std::input::{self, Inputs};
 use rabex_env::Environment;
+use rabex_env::handle::SerializedFileHandle;
 use rabex_env::rabex::objects::PPtr;
+use rabex_env::rabex::objects::pptr::PathId;
 use rabex_env::rabex::tpk::TpkTypeTreeBlob;
 use rabex_env::rabex::typetree::TypeTreeProvider;
 use rabex_env::rabex::typetree::typetree_cache::sync::TypeTreeCache;
 use rabex_env::resolver::{EnvResolver, GameFiles};
+use rabex_env::unity::types::MonoScript;
 
 use crate::enrich::{Enrich, enrich};
+use crate::paths::{PathIndex, PathLookup};
 use crate::pptr::{QualifiedPPtr, field};
+use crate::scenes::SceneIndex;
 
-/// Capability trait giving a jaq run's context access to the [`Environment`], so the native `deref`
-/// filter can resolve PPtrs without a process-global. Mirrors how jaq-core exposes the `Lut` via
-/// `HasLut` and jaq-std the inputs via `HasInputs`: the env is threaded through the filter's `Ctx`
-/// (`DataT::Data`), never captured — a `Native` is a bare `fn` pointer and cannot close over it.
-pub trait HasEnv<'a, R, P> {
-    fn env(&self) -> &'a Environment<R, P>;
+/// What queries resolve against: the [`Environment`] plus the indexes the builtins share across
+/// objects (scenes for tagging, a per-file hierarchy cache for `path`). Build one per env and reuse
+/// it across [`QueryRunner::exec`] calls.
+pub struct QueryCtx<'env, R = GameFiles, P = TypeTreeCache<TpkTypeTreeBlob>> {
+    pub env: &'env Environment<R, P>,
+    pub scenes: SceneIndex,
+    paths: PathIndex<'env, R, P>,
 }
 
-fn deref<R: EnvResolver, P: TypeTreeProvider>(env: &Environment<R, P>, pptr: Val) -> Result<Val> {
+impl<'env, R: EnvResolver, P: TypeTreeProvider> QueryCtx<'env, R, P> {
+    pub fn new(env: &'env Environment<R, P>) -> Result<Self> {
+        Ok(QueryCtx {
+            env,
+            scenes: SceneIndex::build(env)?,
+            paths: PathIndex::new(env),
+        })
+    }
+
+    /// A context that tags no scenes, skipping the addressables catalog parse [`Self::new`] does.
+    pub fn without_scenes(env: &'env Environment<R, P>) -> Self {
+        QueryCtx {
+            env,
+            scenes: SceneIndex::default(),
+            paths: PathIndex::new(env),
+        }
+    }
+
+    /// [`enrich`] `value` (path id `path_id` in the file at `path`), tagging scenes from this context.
+    pub fn enrich(
+        &self,
+        value: &mut Val,
+        path: &str,
+        path_id: PathId,
+        file: &SerializedFileHandle<'_, R, P>,
+        script: Option<&MonoScript>,
+    ) -> Result<()> {
+        let opts = Enrich {
+            scenes: Some(&self.scenes),
+            script,
+        };
+        enrich(value, path, path_id, file, opts)
+    }
+}
+
+fn deref<R: EnvResolver, P: TypeTreeProvider>(
+    env: &Environment<R, P>,
+    scenes: &SceneIndex,
+    pptr: Val,
+) -> Result<Val> {
     if pptr == Val::Null {
         return Ok(Val::Null);
     }
@@ -49,7 +94,7 @@ fn deref<R: EnvResolver, P: TypeTreeProvider>(env: &Environment<R, P>, pptr: Val
         qualified.path_id,
         &file,
         Enrich {
-            scenes: None,
+            scenes: Some(scenes),
             script: script.as_ref(),
         },
     )?;
@@ -57,15 +102,15 @@ fn deref<R: EnvResolver, P: TypeTreeProvider>(env: &Environment<R, P>, pptr: Val
 }
 
 // Pulling the body into a generic fn with a *named* `'a` (rather than inlining in the closure) is
-// what makes `ctx.data().env()` unambiguous — exactly how jaq-std's `inputs` reaches its data.
+// what makes `ctx.data()` unambiguous — exactly how jaq-std's `inputs` reaches its data.
 fn deref_native<'a, R, P>(cv: Cv<'a, DataKind<R, P>>) -> ValXs<'a, Val>
 where
     R: EnvResolver + 'static,
     P: TypeTreeProvider + 'static,
 {
     let (ctx, val) = cv;
-    let env = ctx.data().env();
-    let obj = deref(env, val).map_err(|e| {
+    let data = ctx.data();
+    let obj = deref(data.env, data.scenes, val).map_err(|e| {
         jaq_core::Exn::from(jaq_core::Error::str(format!("Cannot call `deref`: {e}")))
     });
     Box::new(core::iter::once(obj))
@@ -103,13 +148,34 @@ where
     P: TypeTreeProvider + 'static,
 {
     let (ctx, val) = cv;
-    let env = ctx.data().env();
-    let name = script_name(env, val).map_err(|e| {
+    let name = script_name(ctx.data().env, val).map_err(|e| {
         jaq_core::Exn::from(jaq_core::Error::str(format!(
             "Cannot call `script_name`: {e}"
         )))
     });
     Box::new(core::iter::once(name))
+}
+
+/// The hierarchy [`ComponentPath`](rabex_env::component_path::ComponentPath) of an object, given a
+/// qualified PPtr to it or an enriched object (via its `_self`). `null` for a loose asset.
+fn path(paths: &dyn PathLookup, v: Val) -> Result<Val> {
+    if v == Val::Null {
+        return Ok(Val::Null);
+    }
+    let target = target_pptr(&v)?;
+    let path = paths.path(&target.file, target.path_id)?;
+    Ok(path.map_or(Val::Null, |p| p.to_string().into()))
+}
+
+fn path_native<'a, R, P>(cv: Cv<'a, DataKind<R, P>>) -> ValXs<'a, Val>
+where
+    R: EnvResolver + 'static,
+    P: TypeTreeProvider + 'static,
+{
+    let (ctx, val) = cv;
+    let path = path(ctx.data().paths, val)
+        .map_err(|e| jaq_core::Exn::from(jaq_core::Error::str(format!("Cannot call `path`: {e}"))));
+    Box::new(core::iter::once(path))
 }
 
 fn funs<R, P>() -> impl Iterator<Item = jaq_core::native::Fun<DataKind<R, P>>>
@@ -127,6 +193,11 @@ where
             "script_name",
             vec![].into_boxed_slice(),
             jaq_core::Native::new(|cv| script_name_native::<R, P>(cv)),
+        ),
+        (
+            "path",
+            vec![].into_boxed_slice(),
+            jaq_core::Native::new(|cv| path_native::<R, P>(cv)),
         ),
     ]
     .into_iter()
@@ -187,14 +258,16 @@ impl<R: EnvResolver + 'static, P: TypeTreeProvider + 'static> QueryRunner<R, P> 
         Ok(QueryRunner { filter })
     }
 
-    /// Run the query over one object `item`, resolving `deref` against `env`. Returns every value
-    /// the query yields for that input.
-    pub fn exec(&self, env: &Environment<R, P>, item: Val) -> Result<Vec<Val>> {
+    /// Run the query over one object `item`, resolving the builtins against `ctx`. Returns every
+    /// value the query yields for that input.
+    pub fn exec(&self, ctx: &QueryCtx<'_, R, P>, item: Val) -> Result<Vec<Val>> {
         let inputs = jaq_std::input::RcIter::new(core::iter::empty());
         let data = Data {
             lut: &self.filter.lut,
             inputs: &inputs,
-            env,
+            env: ctx.env,
+            scenes: &ctx.scenes,
+            paths: &ctx.paths,
         };
         let out = self.filter.id.run::<DataKind<R, P>>((
             jaq_core::Ctx::new(&data, Vars::new(core::iter::empty())),
@@ -252,17 +325,13 @@ where
     lut: &'a Lut<DataKind<R, P>>,
     inputs: Inputs<'a, Val>,
     env: &'a Environment<R, P>,
+    scenes: &'a SceneIndex,
+    paths: &'a (dyn PathLookup + 'a),
 }
 
 impl<'a, R: 'static, P: 'static> data::HasLut<'a, DataKind<R, P>> for &'a Data<'a, R, P> {
     fn lut(&self) -> &'a Lut<DataKind<R, P>> {
         self.lut
-    }
-}
-
-impl<'a, R: 'static, P: 'static> HasEnv<'a, R, P> for &'a Data<'a, R, P> {
-    fn env(&self) -> &'a Environment<R, P> {
-        self.env
     }
 }
 
@@ -274,7 +343,7 @@ impl<'a, R: 'static, P: 'static> input::HasInputs<'a, Val> for &'a Data<'a, R, P
 
 #[cfg(test)]
 mod tests {
-    use super::QueryRunner;
+    use super::{QueryCtx, QueryRunner};
     use jaq_json::Val;
     use rabex_env::Environment;
     use rabex_env::resolver::MemResolver;
@@ -295,7 +364,9 @@ mod tests {
     fn run(query: &str, input: &str) -> Vec<Val> {
         let env = Environment::new(MemResolver::new(), tpk());
         let runner = QueryRunner::new(query).unwrap();
-        runner.exec(&env, val(input)).unwrap()
+        runner
+            .exec(&QueryCtx::new(&env).unwrap(), val(input))
+            .unwrap()
     }
 
     #[test]
@@ -314,9 +385,10 @@ mod tests {
     }
 
     #[test]
-    fn deref_and_script_name_of_null_are_null() {
+    fn builtins_pass_null_through() {
         assert_eq!(run("deref", "null"), vec![val("null")]);
         assert_eq!(run("script_name", "null"), vec![val("null")]);
+        assert_eq!(run("path", "null"), vec![val("null")]);
     }
 
     #[test]
@@ -344,6 +416,7 @@ mod tests {
             r#"{{ "file": "level0", "path_id": {} }}"#,
             go_ids[0]
         ));
-        assert_eq!(runner.exec(&env, pptr).unwrap(), vec![val(r#""Player""#)]);
+        let ctx = QueryCtx::new(&env).unwrap();
+        assert_eq!(runner.exec(&ctx, pptr).unwrap(), vec![val(r#""Player""#)]);
     }
 }

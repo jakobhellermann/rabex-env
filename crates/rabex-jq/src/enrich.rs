@@ -91,7 +91,7 @@ pub(crate) fn bundle_label<R: EnvResolver, P: TypeTreeProvider>(
 #[cfg(test)]
 mod tests {
     use super::{Enrich, enrich};
-    use crate::{QualifyOptions, QueryRunner, SceneIndex, qualify_pptrs};
+    use crate::{QualifyOptions, QueryCtx, QueryRunner, SceneIndex, qualify_pptrs};
     use jaq_json::Val;
     use rabex_env::Environment;
     use rabex_env::resolver::MemResolver;
@@ -104,7 +104,8 @@ mod tests {
 
     /// Enriched values are asserted through the query engine, which is how they're actually used.
     fn query(env: &Environment<MemResolver>, q: &str, v: &Val) -> Vec<Val> {
-        QueryRunner::new(q).unwrap().exec(env, v.clone()).unwrap()
+        let ctx = QueryCtx::new(env).unwrap();
+        QueryRunner::new(q).unwrap().exec(&ctx, v.clone()).unwrap()
     }
 
     #[test]
@@ -179,6 +180,43 @@ mod tests {
                     &mb
                 ),
                 vec![val(r#"["HeroController", "HeroController", null]"#)],
+            );
+        });
+    }
+
+    #[test]
+    fn path_disambiguates_siblings_and_addresses_components() {
+        let (bytes, go_ids) = Flat::new(&["Root", "Root", "Other"]).write();
+        with_handle("level0", bytes, |file| {
+            let paths: Vec<Val> = go_ids
+                .iter()
+                .flat_map(|&id| {
+                    let mut go = file.object_at::<Val>(id).unwrap().read().unwrap();
+                    enrich(&mut go, "level0", id, file, Enrich::default()).unwrap();
+                    query(file.env, "[path, (.m_Component[0].component | path)]", &go)
+                })
+                .collect();
+            assert_eq!(
+                paths,
+                vec![
+                    val(r#"["Root:0", "Root:0@Transform"]"#),
+                    val(r#"["Root:1", "Root:1@Transform"]"#),
+                    val(r#"["Other", "Other@Transform"]"#),
+                ],
+            );
+        });
+    }
+
+    #[test]
+    fn path_of_a_script_behaviour_and_a_loose_asset() {
+        let (bytes, _, mb_id) = scene_with_script_component("Hero", "HeroController");
+        with_handle("level0", bytes, |file| {
+            let mut mb = file.object_at::<Val>(mb_id).unwrap().read().unwrap();
+            enrich(&mut mb, "level0", mb_id, file, Enrich::default()).unwrap();
+            // The behaviour's own path, and its MonoScript, which has no GameObject.
+            assert_eq!(
+                query(file.env, "[path, (.m_Script | path)]", &mb),
+                vec![val(r#"["Hero@HeroController", null]"#)],
             );
         });
     }
