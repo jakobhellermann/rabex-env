@@ -10,7 +10,8 @@ def components: .m_Component[].component;
 def components(class_id): components | select(.class_id == class_id) | deref;
 def scripts: components("MonoBehaviour");
 def transform: components("Transform");
-def scripts(name): components | select(.class_id == "MonoBehaviour") | select(script_name == name) | deref;
+def scripts_where(f): components | select(.class_id == "MonoBehaviour") | select(script_name | f) | deref;
+def scripts(name): scripts_where(. == name);
 
 # vector / quaternion math (Vector3 {x,y,z}, Quaternion {x,y,z,w})
 def v3add($a; $b): {x: ($a.x + $b.x), y: ($a.y + $b.y), z: ($a.z + $b.z)};
