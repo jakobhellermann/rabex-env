@@ -17,6 +17,7 @@ pub mod unity;
 pub mod utils;
 
 pub use rabex;
+pub use unity_typetree_gen;
 
 #[doc(inline)]
 pub use env::Environment;

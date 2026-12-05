@@ -18,6 +18,7 @@ use rabex::objects::pptr::PPtr;
 use rabex::tpk::TpkTypeTreeBlob;
 use rabex::typetree::typetree_cache::sync::TypeTreeCache;
 use rabex::typetree::{TypeTreeNode, TypeTreeProvider};
+use unity_typetree_gen::FieldEnums;
 
 use crate::addressables::settings::AddressablesSettings;
 use crate::addressables::{AddressablesData, ArchivePath};
@@ -656,6 +657,20 @@ impl<R: EnvResolver, P: TypeTreeProvider> Environment<R, P> {
             .with_context(|| {
                 format!(
                     "no type tree for {} ({})",
+                    script.full_name(),
+                    script.assembly_name()
+                )
+            })
+    }
+
+    /// Enum types of the serialized fields of `script`'s class. Errors if the class is missing.
+    pub fn field_enums_for_script(&self, script: &MonoScript) -> Result<&FieldEnums> {
+        self.typetree_generator
+            .backend(self)?
+            .field_enums(&script.assembly_name(), &script.full_name())?
+            .with_context(|| {
+                format!(
+                    "no class {} in {}",
                     script.full_name(),
                     script.assembly_name()
                 )
