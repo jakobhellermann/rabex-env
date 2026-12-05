@@ -19,8 +19,7 @@ type AssemblyLocation = (String, String);
 pub struct AssemblyTypeTreeGenerator<'a, R, P> {
     env: &'a Environment<R, P>,
     generator: &'a unity_typetree_gen::AssemblyTypeTreeGenerator,
-    cache: &'a FrozenMap<AssemblyLocation, Box<TypeTreeNode>>,
-    flights: &'a SingleFlight<AssemblyLocation>,
+    typetrees: &'a FlightCache<TypeTreeNode>,
 }
 
 struct SingleFlight<K> {
@@ -42,41 +41,59 @@ impl<K: Eq + std::hash::Hash + Clone> SingleFlight<K> {
     }
 }
 
+struct FlightCache<V> {
+    values: FrozenMap<AssemblyLocation, Box<V>>,
+    flights: SingleFlight<AssemblyLocation>,
+}
+
+impl<V> FlightCache<V> {
+    fn new(values: FrozenMap<AssemblyLocation, Box<V>>) -> Self {
+        FlightCache {
+            values,
+            flights: SingleFlight::new(),
+        }
+    }
+
+    /// `f` gets the namespace and type name of `full_name`.
+    fn get_or_try_insert(
+        &self,
+        assembly_name: &str,
+        full_name: &str,
+        f: impl FnOnce(&str, &str) -> Result<Option<V>>,
+    ) -> Result<Option<&V>> {
+        let key = (assembly_name.to_owned(), full_name.to_owned());
+        if let Some(value) = self.values.get(&key) {
+            return Ok(Some(value));
+        }
+        // Single-flight: only one thread generates a given (assembly, type); concurrent callers
+        // wait and then hit the cache. This avoids a generation stampede when a parallel scan
+        // first reads objects of the same script class.
+        self.flights.run(&key, || {
+            if let Some(value) = self.values.get(&key) {
+                return Ok(Some(value));
+            }
+            let (namespace, type_name) = full_name.rsplit_once('.').unwrap_or(("", full_name));
+            let value = f(namespace, type_name)?;
+            Ok(value.map(|value| self.values.insert(key.clone(), Box::new(value))))
+        })
+    }
+}
+
 impl<'a, R: EnvResolver, P: TypeTreeProvider> AssemblyTypeTreeGenerator<'a, R, P> {
     pub fn generate(
         &self,
         assembly_name: &str,
         full_name: &str,
     ) -> Result<Option<&'a TypeTreeNode>> {
-        let key = (assembly_name.to_owned(), full_name.to_owned());
-        if let Some(value) = self.cache.get(&key) {
-            return Ok(Some(value));
-        }
-        // Single-flight: only one thread generates a given (assembly, type); concurrent callers
-        // wait and then hit the cache. This avoids a generation stampede when a parallel scan
-        // first reads objects of the same script class.
-        self.flights
-            .run(&key, || self.generate_uncached(key.clone(), full_name))
-    }
-
-    fn generate_uncached(
-        &self,
-        key: AssemblyLocation,
-        full_name: &str,
-    ) -> Result<Option<&'a TypeTreeNode>> {
-        if let Some(value) = self.cache.get(&key) {
-            return Ok(Some(value));
-        }
-        let assembly_name = key.0.as_str();
-
-        let (namespace, type_name) = full_name.rsplit_once('.').unwrap_or(("", full_name));
-        let value = self.generator.generate(
-            &|name| self.load_managed_assembly(name),
-            assembly_name,
-            namespace,
-            type_name,
-        )?;
-        Ok(value.map(|value| self.cache.insert(key, Box::new(value))))
+        self.typetrees
+            .get_or_try_insert(assembly_name, full_name, |namespace, type_name| {
+                Ok(self.generator.generate(
+                    &|name| self.load_managed_assembly(name),
+                    assembly_name,
+                    namespace,
+                    type_name,
+                )?)
+            })
     }
 
     pub fn monobehaviour_definitions(&self) -> Result<BTreeMap<String, Vec<String>>> {
@@ -109,8 +126,7 @@ struct Backend {
 
 pub struct TypeTreeGeneratorCache {
     backend: OnceLock<Backend>,
-    cache: FrozenMap<AssemblyLocation, Box<TypeTreeNode>>,
-    flights: SingleFlight<AssemblyLocation>,
+    typetrees: FlightCache<TypeTreeNode>,
 }
 impl TypeTreeGeneratorCache {
     pub fn new(unity_version: UnityVersion, base_node: TypeTreeNode) -> Self {
@@ -121,22 +137,19 @@ impl TypeTreeGeneratorCache {
         });
         TypeTreeGeneratorCache {
             backend,
-            cache: FrozenMap::default(),
-            flights: SingleFlight::new(),
+            typetrees: FlightCache::new(FrozenMap::default()),
         }
     }
     pub fn prefilled(cache: FrozenMap<AssemblyLocation, Box<TypeTreeNode>>) -> Self {
         TypeTreeGeneratorCache {
             backend: OnceLock::new(),
-            cache,
-            flights: SingleFlight::new(),
+            typetrees: FlightCache::new(cache),
         }
     }
     pub fn empty() -> Self {
         TypeTreeGeneratorCache {
             backend: OnceLock::new(),
-            cache: FrozenMap::default(),
-            flights: SingleFlight::new(),
+            typetrees: FlightCache::new(FrozenMap::default()),
         }
     }
 
@@ -156,8 +169,7 @@ impl TypeTreeGeneratorCache {
         Ok(AssemblyTypeTreeGenerator {
             env,
             generator: &backend.generator,
-            cache: &self.cache,
-            flights: &self.flights,
+            typetrees: &self.typetrees,
         })
     }
 
@@ -168,7 +180,7 @@ impl TypeTreeGeneratorCache {
         ty: TypeTreeNode,
     ) -> &'a TypeTreeNode {
         let key = (assembly_name.to_owned(), full_name.to_owned());
-        self.cache.insert(key, Box::new(ty))
+        self.typetrees.values.insert(key, Box::new(ty))
     }
 
     fn get_or_init(
