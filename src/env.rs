@@ -18,7 +18,7 @@ use rabex::objects::pptr::PPtr;
 use rabex::tpk::TpkTypeTreeBlob;
 use rabex::typetree::typetree_cache::sync::TypeTreeCache;
 use rabex::typetree::{TypeTreeNode, TypeTreeProvider};
-use unity_typetree_gen::FieldEnums;
+use unity_typetree_gen::{FieldDefaults, FieldEnums};
 
 use crate::addressables::settings::AddressablesSettings;
 use crate::addressables::{AddressablesData, ArchivePath};
@@ -668,6 +668,19 @@ impl<R: EnvResolver, P: TypeTreeProvider> Environment<R, P> {
         self.typetree_generator
             .backend(self)?
             .field_enums(&script.assembly_name(), &script.full_name())?
+            .with_context(|| {
+                format!(
+                    "no class {} in {}",
+                    script.full_name(),
+                    script.assembly_name()
+                )
+            })
+    }
+
+    pub fn field_defaults_for_script(&self, script: &MonoScript) -> Result<&FieldDefaults> {
+        self.typetree_generator
+            .backend(self)?
+            .field_defaults(&script.assembly_name(), &script.full_name())?
             .with_context(|| {
                 format!(
                     "no class {} in {}",

@@ -9,7 +9,7 @@ use parking_lot::ReentrantMutex;
 use rabex::UnityVersion;
 use rabex::objects::ClassId;
 use rabex::typetree::{TypeTreeNode, TypeTreeProvider};
-use unity_typetree_gen::FieldEnums;
+use unity_typetree_gen::{FieldDefaults, FieldEnums};
 
 use crate::Environment;
 use crate::resolver::EnvResolver;
@@ -22,6 +22,7 @@ pub struct AssemblyTypeTreeGenerator<'a, R, P> {
     generator: &'a unity_typetree_gen::AssemblyTypeTreeGenerator,
     typetrees: &'a FlightCache<TypeTreeNode>,
     enums: &'a FlightCache<FieldEnums>,
+    defaults: &'a FlightCache<FieldDefaults>,
 }
 
 struct SingleFlight<K> {
@@ -114,6 +115,22 @@ impl<'a, R: EnvResolver, P: TypeTreeProvider> AssemblyTypeTreeGenerator<'a, R, P
             })
     }
 
+    pub fn field_defaults(
+        &self,
+        assembly_name: &str,
+        full_name: &str,
+    ) -> Result<Option<&'a FieldDefaults>> {
+        self.defaults
+            .get_or_try_insert(assembly_name, full_name, |namespace, type_name| {
+                Ok(self.generator.field_defaults(
+                    &|name| self.load_managed_assembly(name),
+                    assembly_name,
+                    namespace,
+                    type_name,
+                )?)
+            })
+    }
+
     pub fn monobehaviour_definitions(&self) -> Result<BTreeMap<String, Vec<String>>> {
         let definitions = self
             .generator
@@ -146,6 +163,7 @@ pub struct TypeTreeGeneratorCache {
     backend: OnceLock<Backend>,
     typetrees: FlightCache<TypeTreeNode>,
     enums: FlightCache<FieldEnums>,
+    defaults: FlightCache<FieldDefaults>,
 }
 impl TypeTreeGeneratorCache {
     pub fn new(unity_version: UnityVersion, base_node: TypeTreeNode) -> Self {
@@ -158,6 +176,7 @@ impl TypeTreeGeneratorCache {
             backend,
             typetrees: FlightCache::new(FrozenMap::default()),
             enums: FlightCache::new(FrozenMap::default()),
+            defaults: FlightCache::new(FrozenMap::default()),
         }
     }
     pub fn prefilled(cache: FrozenMap<AssemblyLocation, Box<TypeTreeNode>>) -> Self {
@@ -165,6 +184,7 @@ impl TypeTreeGeneratorCache {
             backend: OnceLock::new(),
             typetrees: FlightCache::new(cache),
             enums: FlightCache::new(FrozenMap::default()),
+            defaults: FlightCache::new(FrozenMap::default()),
         }
     }
     pub fn empty() -> Self {
@@ -172,6 +192,7 @@ impl TypeTreeGeneratorCache {
             backend: OnceLock::new(),
             typetrees: FlightCache::new(FrozenMap::default()),
             enums: FlightCache::new(FrozenMap::default()),
+            defaults: FlightCache::new(FrozenMap::default()),
         }
     }
 
@@ -193,6 +214,7 @@ impl TypeTreeGeneratorCache {
             generator: &backend.generator,
             typetrees: &self.typetrees,
             enums: &self.enums,
+            defaults: &self.defaults,
         })
     }
 
