@@ -677,10 +677,18 @@ impl<R: EnvResolver, P: TypeTreeProvider> Environment<R, P> {
             })
     }
 
-    pub fn field_defaults_for_script(&self, script: &MonoScript) -> Result<&FieldDefaults> {
+    pub fn field_defaults(
+        &self,
+        assembly: &str,
+        full_name: &str,
+    ) -> Result<Option<&FieldDefaults>> {
         self.typetree_generator
             .backend(self)?
-            .field_defaults(&script.assembly_name(), &script.full_name())?
+            .field_defaults(assembly, full_name)
+    }
+
+    pub fn field_defaults_for_script(&self, script: &MonoScript) -> Result<&FieldDefaults> {
+        self.field_defaults(&script.assembly_name(), &script.full_name())?
             .with_context(|| {
                 format!(
                     "no class {} in {}",
