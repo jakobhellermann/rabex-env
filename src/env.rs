@@ -687,6 +687,18 @@ impl<R: EnvResolver, P: TypeTreeProvider> Environment<R, P> {
             .field_defaults(assembly, full_name)
     }
 
+    /// [`Self::field_defaults`], then the assignments of the nearest parameterless `method` up the class hierarchy.
+    pub fn field_defaults_after(
+        &self,
+        assembly: &str,
+        full_name: &str,
+        method: &str,
+    ) -> Result<Option<&FieldDefaults>> {
+        self.typetree_generator
+            .backend(self)?
+            .field_defaults_after(assembly, full_name, method)
+    }
+
     pub fn field_defaults_for_script(&self, script: &MonoScript) -> Result<&FieldDefaults> {
         self.field_defaults(&script.assembly_name(), &script.full_name())?
             .with_context(|| {

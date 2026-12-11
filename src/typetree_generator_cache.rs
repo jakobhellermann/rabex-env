@@ -23,6 +23,7 @@ pub struct AssemblyTypeTreeGenerator<'a, R, P> {
     typetrees: &'a FlightCache<TypeTreeNode>,
     enums: &'a FlightCache<FieldEnums>,
     defaults: &'a FlightCache<FieldDefaults>,
+    defaults_after: &'a FrozenMap<String, Box<FlightCache<FieldDefaults>>>,
 }
 
 struct SingleFlight<K> {
@@ -131,6 +132,30 @@ impl<'a, R: EnvResolver, P: TypeTreeProvider> AssemblyTypeTreeGenerator<'a, R, P
             })
     }
 
+    pub fn field_defaults_after(
+        &self,
+        assembly_name: &str,
+        full_name: &str,
+        method: &str,
+    ) -> Result<Option<&'a FieldDefaults>> {
+        let cache = match self.defaults_after.get(method) {
+            Some(cache) => cache,
+            None => self.defaults_after.insert(
+                method.to_owned(),
+                Box::new(FlightCache::new(FrozenMap::default())),
+            ),
+        };
+        cache.get_or_try_insert(assembly_name, full_name, |namespace, type_name| {
+            Ok(self.generator.field_defaults_after(
+                &|name| self.load_managed_assembly(name),
+                assembly_name,
+                namespace,
+                type_name,
+                method,
+            )?)
+        })
+    }
+
     pub fn monobehaviour_definitions(&self) -> Result<BTreeMap<String, Vec<String>>> {
         let definitions = self
             .generator
@@ -164,6 +189,7 @@ pub struct TypeTreeGeneratorCache {
     typetrees: FlightCache<TypeTreeNode>,
     enums: FlightCache<FieldEnums>,
     defaults: FlightCache<FieldDefaults>,
+    defaults_after: FrozenMap<String, Box<FlightCache<FieldDefaults>>>,
 }
 impl TypeTreeGeneratorCache {
     pub fn new(unity_version: UnityVersion, base_node: TypeTreeNode) -> Self {
@@ -177,6 +203,7 @@ impl TypeTreeGeneratorCache {
             typetrees: FlightCache::new(FrozenMap::default()),
             enums: FlightCache::new(FrozenMap::default()),
             defaults: FlightCache::new(FrozenMap::default()),
+            defaults_after: FrozenMap::default(),
         }
     }
     pub fn prefilled(cache: FrozenMap<AssemblyLocation, Box<TypeTreeNode>>) -> Self {
@@ -185,6 +212,7 @@ impl TypeTreeGeneratorCache {
             typetrees: FlightCache::new(cache),
             enums: FlightCache::new(FrozenMap::default()),
             defaults: FlightCache::new(FrozenMap::default()),
+            defaults_after: FrozenMap::default(),
         }
     }
     pub fn empty() -> Self {
@@ -193,6 +221,7 @@ impl TypeTreeGeneratorCache {
             typetrees: FlightCache::new(FrozenMap::default()),
             enums: FlightCache::new(FrozenMap::default()),
             defaults: FlightCache::new(FrozenMap::default()),
+            defaults_after: FrozenMap::default(),
         }
     }
 
@@ -215,6 +244,7 @@ impl TypeTreeGeneratorCache {
             typetrees: &self.typetrees,
             enums: &self.enums,
             defaults: &self.defaults,
+            defaults_after: &self.defaults_after,
         })
     }
 
