@@ -4,7 +4,7 @@
 //! object values. On top of stock jq (via [jaq](https://github.com/01mf02/jaq)) it adds a native
 //! **`deref`** filter that follows a PPtr to its target object through an [`Environment`], native
 //! **`path`** and **`script_name`**, plus the convenience definitions in `defs.jq` (`go`,
-//! `transform`, `parent`, `components`, `scripts`, …).
+//! `transform`, `parent`, `children`, `components`, `scripts`, …).
 //!
 //! Values fed to a query should first be [`enrich`]ed: that rewrites raw `{m_FileID, m_PathID}`
 //! PPtrs into the qualified `{file, path_id, class_id, …}` shape `deref` consumes, and tags the

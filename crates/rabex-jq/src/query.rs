@@ -385,6 +385,51 @@ mod tests {
     }
 
     #[test]
+    fn round_to_digits() {
+        assert_eq!(
+            run("map(round(2))", "[0.30000001192092896, 1.005, -2.499, 3]"),
+            vec![val("[0.3, 1.0, -2.5, 3.0]")]
+        );
+    }
+
+    #[test]
+    fn box2d_applies_offset_and_scale() {
+        let t = r#"{pos: {x: 10, y: 5, z: 0}, rot: {x: 0, y: 0, z: 0, w: 1}, scale: {x: 2, y: -3, z: 1}}"#;
+        assert_eq!(
+            run(
+                &format!("box2d({t})"),
+                r#"{"m_Offset": {"x": 1, "y": 2}, "m_Size": {"x": 4, "y": 1}}"#
+            ),
+            vec![val(
+                r#"{"center": {"x": 12, "y": -1}, "size": {"x": 8, "y": 3}}"#
+            )]
+        );
+    }
+
+    #[test]
+    fn euler_angles_inverts_unity_rotation_order() {
+        // Unity composes eulerAngles (x, y, z) as qy * qx * qz
+        let q = |axis: &str, deg: f64| {
+            let (s, c) = (deg.to_radians() / 2.0).sin_cos();
+            let [x, y, z] = ["x", "y", "z"].map(|a| if a == axis { s } else { 0.0 });
+            format!("{{x: {x}, y: {y}, z: {z}, w: {c}}}")
+        };
+        let rot = format!(
+            "qmul(qmul({}; {}); {})",
+            q("y", 20.0),
+            q("x", -10.0),
+            q("z", 30.0)
+        );
+        assert_eq!(
+            run(
+                &format!("{rot} | euler_angles | map_values(round(6))"),
+                "null"
+            ),
+            vec![val(r#"{"x": 350.0, "y": 20.0, "z": 30.0}"#)]
+        );
+    }
+
+    #[test]
     fn builtins_pass_null_through() {
         assert_eq!(run("deref", "null"), vec![val("null")]);
         assert_eq!(run("script_name", "null"), vec![val("null")]);

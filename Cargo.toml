@@ -63,6 +63,7 @@ bench = false
 
 [patch.crates-io]
 rabex = { path = "../RustyAssetBundleEXtractor" }
+unity-typetree-gen = { path = "../unity-typetree-gen" }
 
 # [patch."https://github.com/jakobhellermann/typetree2ksy"]
 # typetree2ksy = { path = "../typetree2ksy" }
