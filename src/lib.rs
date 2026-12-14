@@ -4,6 +4,8 @@ pub mod env;
 pub mod handle;
 pub mod inline;
 mod layout;
+#[cfg(feature = "steam")]
+pub mod locate;
 pub mod qualify;
 pub mod reachable;
 pub mod resolver;
