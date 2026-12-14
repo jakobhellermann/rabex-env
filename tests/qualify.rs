@@ -3,13 +3,13 @@
 //! Scenes are built in memory (see `fixtures`) and re-opened through a real `Environment`, so the
 //! resolver runs against a genuine `SerializedFileHandle`.
 
-use rabex_env::Environment;
 use rabex_env::qualify::Qualifier;
 use rabex_env::rabex::objects::PPtr;
 use rabex_env::rabex::objects::pptr::PathId;
 use rabex_env::rabex::tpk::TpkTypeTreeBlob;
 use rabex_env::rabex::typetree::typetree_cache::sync::TypeTreeCache;
 use rabex_env::resolver::MemResolver;
+use rabex_env::{Environment, component_path};
 use rabex_env_testkit::{
     Flat, add_go, add_scripted_mb, add_transform, build_file, file_referencing_external,
     named_asset_file, scene_with_script_component, with_handle,
@@ -26,6 +26,7 @@ fn path_of(bytes: Vec<u8>, id: PathId) -> Option<String> {
 /// Path ids of the nodes built by [`tree`].
 struct Tree {
     root: PathId,
+    root_tf: PathId,
     leaf: PathId,
     /// MonoBehaviour (`script_class`) attached to `leaf`
     leaf_mb: PathId,
@@ -47,6 +48,7 @@ struct Tree {
 fn tree(script_class: &str) -> (Vec<u8>, Tree) {
     let mut t = Tree {
         root: 0,
+        root_tf: 0,
         leaf: 0,
         leaf_mb: 0,
         dup0: 0,
@@ -77,6 +79,7 @@ fn tree(script_class: &str) -> (Vec<u8>, Tree) {
 
         t = Tree {
             root: root_go,
+            root_tf,
             leaf: leaf_go,
             leaf_mb,
             dup0: dup0_go,
@@ -181,4 +184,48 @@ fn resolve_reports_local_and_pathless() {
         assert_eq!(script.file, None);
         assert!(script.path.is_none());
     });
+}
+
+fn resolve(bytes: Vec<u8>, path: &str) -> Result<PathId, String> {
+    with_handle("scene", bytes, |handle| {
+        component_path::parse(path)?
+            .resolve(handle)
+            .map_err(|e| e.to_string())
+    })
+}
+
+#[test]
+fn qualified_paths_resolve_back() {
+    let (bytes, t) = tree("PlayMakerFSM");
+    for id in [t.root, t.leaf, t.leaf_mb, t.dup0, t.dup1] {
+        let path = path_of(bytes.clone(), id).unwrap();
+        assert_eq!(resolve(bytes.clone(), &path), Ok(id), "{path}");
+    }
+}
+
+#[test]
+fn class_selector_resolves() {
+    let (bytes, t) = tree("PlayMakerFSM");
+    assert_eq!(resolve(bytes, "Root@Transform"), Ok(t.root_tf));
+}
+
+#[test]
+fn unresolvable_paths_name_the_failing_part() {
+    let (bytes, _) = tree("PlayMakerFSM");
+    assert_eq!(
+        resolve(bytes.clone(), "Root/Dup"),
+        Err("child object 'Dup' is ambiguous (2 matches), add ':<index>'".to_owned())
+    );
+    assert_eq!(
+        resolve(bytes.clone(), "Root/Dup:2"),
+        Err("child object 'Dup': index 2 out of range (2 matches)".to_owned())
+    );
+    assert_eq!(
+        resolve(bytes.clone(), "Root/Missing"),
+        Err("no child object named 'Missing'".to_owned())
+    );
+    assert_eq!(
+        resolve(bytes, "Root@Camera"),
+        Err("no component named 'Camera'".to_owned())
+    );
 }

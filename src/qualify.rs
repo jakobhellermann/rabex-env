@@ -1,5 +1,5 @@
-//! Resolve a [`PPtr`] to a human-readable, version-stable [`ComponentPath`] — the reverse of
-//! [`SceneLookup::lookup_path`](crate::scene_lookup::SceneLookup::lookup_path).
+//! Resolve a [`PPtr`] to a human-readable, version-stable [`ComponentPath`], and back with
+//! [`ComponentPath::resolve`].
 //!
 //! A pointer into the scene hierarchy (a GameObject, or a component on one) resolves to its
 //! Transform-hierarchy path with a `@Component` selector and disambiguating `:index` only where
@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use anyhow::Result;
+use anyhow::{Context as _, Result, bail};
 use rabex::objects::pptr::PathId;
 use rabex::objects::{ClassId, PPtr, TypedPPtr};
 use rabex::typetree::TypeTreeProvider;
@@ -84,6 +84,62 @@ impl<'a, R: EnvResolver, P: TypeTreeProvider> Qualifier<'a, R, P> {
     /// Local-only convenience: the component path of a local path id, or `None`.
     pub fn qualify_local(&mut self, target: PathId) -> Option<ComponentPath> {
         path_in(&mut self.local, target)
+    }
+}
+
+impl ComponentPath {
+    /// The GameObject this path names in `file`, or the selected component on it.
+    pub fn resolve<R: EnvResolver, P: TypeTreeProvider>(
+        &self,
+        file: &SerializedFileHandle<'_, R, P>,
+    ) -> Result<PathId> {
+        let cx = FileCtx::new(file.reborrow());
+
+        let (root, children) = self
+            .segments
+            .split_first()
+            .expect("a parsed ComponentPath has a segment");
+        let roots = self_named_roots(&cx, &root.name);
+        let mut transform = pick(roots, &root.name, root.index, "root object")?;
+        for segment in children {
+            let parent = file.deref_read(TypedPPtr::<Transform>::local(transform))?;
+            let matches = named_children(&cx, &parent, &segment.name)?;
+            transform = pick(matches, &segment.name, segment.index, "child object")?;
+        }
+
+        let go = file
+            .deref_read(TypedPPtr::<Transform>::local(transform))?
+            .m_GameObject;
+        let Some(selector) = &self.component else {
+            return Ok(go.m_PathID);
+        };
+        // `parse` reads every selector as a script name, so compare labels
+        let label = selector.id.label();
+        let mut matches = Vec::new();
+        for pair in &file.deref_read(go)?.m_Component {
+            if component_id(file, pair.component)?.label() == label {
+                matches.push(pair.component.m_PathID);
+            }
+        }
+        pick(matches, &label, selector.index, "component")
+    }
+}
+
+/// The match `index` selects, or the only one without an index.
+fn pick(matches: Vec<PathId>, name: &str, index: Option<usize>, kind: &str) -> Result<PathId> {
+    match (index, matches.as_slice()) {
+        (Some(index), _) => matches.get(index).copied().with_context(|| {
+            format!(
+                "{kind} '{name}': index {index} out of range ({} matches)",
+                matches.len()
+            )
+        }),
+        (None, [only]) => Ok(*only),
+        (None, []) => bail!("no {kind} named '{name}'"),
+        (None, _) => bail!(
+            "{kind} '{name}' is ambiguous ({} matches), add ':<index>'",
+            matches.len()
+        ),
     }
 }
 
