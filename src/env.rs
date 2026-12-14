@@ -583,36 +583,35 @@ impl<R: EnvResolver, P: TypeTreeProvider> Environment<R, P> {
     /// which need not be the bundle of the object referencing it. Any other path is read as a game
     /// file, relative to the data directory.
     pub fn read_stream(&self, path: &str, offset: u64, size: u32) -> Result<Vec<u8>> {
-        let data = match ArchivePath::try_parse(Path::new(path))? {
+        let range = offset as usize..offset as usize + size as usize;
+        match ArchivePath::try_parse(Path::new(path))? {
             Some(archive) => {
                 let addressables = self.addressables()?.with_context(|| {
                     format!("stream {path} is in a bundle, but the game has no addressables")
                 })?;
-                let bundle = addressables
+                let bundle_path = addressables
                     .cab_to_bundle
                     .get(archive.bundle)
                     .with_context(|| {
                         format!("no addressables bundle contains {}", archive.bundle)
                     })?;
-                self.load_addressables_bundle(bundle)?
-                    .read_at(archive.file)?
-                    .with_context(|| {
-                        format!("{} not in bundle {}", archive.file, bundle.display())
-                    })?
+                let bundle = self.load_addressables_bundle(bundle_path)?;
+                let entry = bundle.file(archive.file).with_context(|| {
+                    format!("{} not in bundle {}", archive.file, bundle_path.display())
+                })?;
+                Ok(bundle.read_entry_range(entry, range)?.into_owned())
             }
-            None => self
-                .game_files
-                .read_path(Path::new(path))?
-                .as_ref()
-                .to_vec(),
-        };
-        let range = offset as usize..offset as usize + size as usize;
-        data.get(range).map(<[u8]>::to_vec).with_context(|| {
-            format!(
-                "stream {path} shorter than {offset}+{size} ({} bytes)",
-                data.len()
-            )
-        })
+            None => {
+                let data = self.game_files.read_path(Path::new(path))?;
+                let data = data.as_ref();
+                data.get(range).map(<[u8]>::to_vec).with_context(|| {
+                    format!(
+                        "stream {path} shorter than {offset}+{size} ({} bytes)",
+                        data.len()
+                    )
+                })
+            }
+        }
     }
 
     /// All `.bundle` files living under, and relative to the addressables build folder.
