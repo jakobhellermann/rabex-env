@@ -9,6 +9,7 @@ pub mod reachable;
 pub mod resolver;
 pub mod rewrite;
 pub mod scene_lookup;
+pub mod scenes;
 pub mod streams;
 pub mod trace_pptr;
 pub mod typetree_generator_cache;
