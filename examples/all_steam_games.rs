@@ -18,7 +18,7 @@ fn main() -> Result<()> {
             |scripts, path| {
                 let path = path.to_str().unwrap();
                 let (file, data) = env.load_serialized_uncached(path)?;
-                let file = SerializedFileHandle::new(&env, &file, data.as_ref());
+                let file = SerializedFileHandle::new(&env, path.as_ref(), &file, data.as_ref());
 
                 let entry = scripts.entry(path.to_owned()).or_default();
                 for script in file.objects_of::<MonoScript>() {

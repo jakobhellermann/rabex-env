@@ -20,6 +20,8 @@ use crate::unity::types::{GameObject, MonoBehaviour, MonoScript, Transform};
 
 /// A [`SerializedFile`] equipped access to the [`Environment`]
 pub struct SerializedFileHandle<'a, R = GameFiles, P = TypeTreeCache<TpkTypeTreeBlob>> {
+    /// The path the [`Environment`] loads the file by: game-relative, or `archive:/CAB-…/CAB-…`.
+    pub path: &'a Path,
     pub file: &'a SerializedFile,
     pub data: &'a [u8],
     pub env: &'a Environment<R, P>,
@@ -44,12 +46,23 @@ impl<'a, T, R, P> std::fmt::Debug for ObjectRefHandle<'a, T, R, P> {
     }
 }
 impl<'a, R, P> SerializedFileHandle<'a, R, P> {
-    pub fn new(env: &'a Environment<R, P>, file: &'a SerializedFile, data: &'a [u8]) -> Self {
-        SerializedFileHandle { file, data, env }
+    pub fn new(
+        env: &'a Environment<R, P>,
+        path: &'a Path,
+        file: &'a SerializedFile,
+        data: &'a [u8],
+    ) -> Self {
+        SerializedFileHandle {
+            path,
+            file,
+            data,
+            env,
+        }
     }
 
     pub fn reborrow(&self) -> SerializedFileHandle<'a, R, P> {
         SerializedFileHandle {
+            path: self.path,
             file: self.file,
             data: self.data,
             env: self.env,

@@ -48,6 +48,19 @@ impl From<Vec<u8>> for Data {
     }
 }
 
+/// A loaded file, boxed so handles can borrow its parts while the cache grows.
+struct CachedFile {
+    path: PathBuf,
+    file: SerializedFile,
+    data: Data,
+}
+
+impl CachedFile {
+    fn handle<'a, R, P>(&'a self, env: &'a Environment<R, P>) -> SerializedFileHandle<'a, R, P> {
+        SerializedFileHandle::new(env, &self.path, &self.file, self.data.as_ref())
+    }
+}
+
 /// The central entrypoint to a untiy game.
 /// ```no_run
 /// use anyhow::{Context, Result};
@@ -102,7 +115,7 @@ pub struct Environment<R = GameFiles, P = TypeTreeCache<TpkTypeTreeBlob>> {
     pub game_files: R,
     pub tpk: P,
     pub typetree_generator: TypeTreeGeneratorCache,
-    serialized_files: FrozenMap<PathBuf, Box<(SerializedFile, Data)>>,
+    serialized_files: FrozenMap<PathBuf, Box<CachedFile>>,
     unity_version: OnceLock<UnityVersion>,
     addressables: OnceLock<Option<AddressablesData>>,
 }
@@ -322,8 +335,12 @@ impl<R: EnvResolver, P: TypeTreeProvider> Environment<R, P> {
         file: SerializedFile,
         data: Data,
     ) -> SerializedFileHandle<'_, R, P> {
-        let file = self.serialized_files.insert(path, Box::new((file, data)));
-        SerializedFileHandle::new(self, &file.0, file.1.as_ref())
+        let cached = Box::new(CachedFile {
+            path: path.clone(),
+            file,
+            data,
+        });
+        self.serialized_files.insert(path, cached).handle(self)
     }
 
     /// Drops every cached serialized file; `&mut self` proves nothing still borrows one.
@@ -336,7 +353,7 @@ impl<R: EnvResolver, P: TypeTreeProvider> Environment<R, P> {
         self.serialized_files
             .as_mut()
             .values()
-            .map(|entry| entry.1.as_ref().len())
+            .map(|entry| entry.data.as_ref().len())
             .sum()
     }
 
@@ -349,11 +366,7 @@ impl<R: EnvResolver, P: TypeTreeProvider> Environment<R, P> {
         path_name: &Path,
     ) -> Result<SerializedFileHandle<'_, R, P>> {
         Ok(match self.serialized_files.get(path_name) {
-            Some((file, data)) => SerializedFileHandle {
-                file,
-                data: data.as_ref(),
-                env: self,
-            },
+            Some(cached) => cached.handle(self),
             None => {
                 if let Some(cab) = ArchivePath::try_parse(path_name)? {
                     let aa = self.addressables()?.context(
@@ -372,11 +385,11 @@ impl<R: EnvResolver, P: TypeTreeProvider> Environment<R, P> {
                         &mut Cursor::new(cab_data.as_slice()),
                         self.unity_version()?,
                     )?;
-                    let file = self.serialized_files.insert(
+                    return Ok(self.insert_cache(
                         path_name.to_owned(),
-                        Box::new((serialized, Data::InMemory(cab_data))),
-                    );
-                    return Ok(SerializedFileHandle::new(self, &file.0, file.1.as_ref()));
+                        serialized,
+                        Data::InMemory(cab_data),
+                    ));
                 }
 
                 let data = self
@@ -386,10 +399,7 @@ impl<R: EnvResolver, P: TypeTreeProvider> Environment<R, P> {
                         format!("Cannot read external file {}", path_name.display())
                     })?;
                 let serialized = SerializedFile::from_reader(&mut Cursor::new(data.as_ref()))?;
-                let file = self
-                    .serialized_files
-                    .insert(path_name.to_owned(), Box::new((serialized, data)));
-                SerializedFileHandle::new(self, &file.0, file.1.as_ref())
+                self.insert_cache(path_name.to_owned(), serialized, data)
             }
         })
     }
@@ -522,11 +532,7 @@ impl<R: EnvResolver, P: TypeTreeProvider> Environment<R, P> {
             .serialized_files
             .get(Path::new(&archive_path.to_string()))
         {
-            return Ok(SerializedFileHandle::new(
-                self,
-                &cached.0,
-                cached.1.as_ref(),
-            ));
+            return Ok(cached.handle(self));
         }
 
         let (archive_name, file, data) = self.load_addressables_bundle_content_leaf(bundle)?;
