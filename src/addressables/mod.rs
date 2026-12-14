@@ -5,14 +5,14 @@ pub mod settings;
 
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context as _, Result};
+use anyhow::{Context as _, Result, bail};
 use rabex::UnityVersion;
 use rabex::files::bundlefile::{BundleFileReader, ExtractionConfig};
 use rabex::typetree::TypeTreeProvider;
 use rustc_hash::FxHashMap;
 
 use crate::Environment;
-use crate::addressables::catalog::AddressablesCatalog;
+use crate::addressables::catalog::{AddressablesCatalog, ResourceLocation, resource_providers};
 use crate::addressables::settings::AddressablesSettings;
 use crate::resolver::EnvResolver;
 
@@ -69,6 +69,68 @@ impl AddressablesData {
                 })())
             })
             .collect()
+    }
+
+    /// The bundle a location loads from, relative to the build folder: its own path for an
+    /// `AssetBundleProvider` location, else its first `AssetBundleProvider` dependency's.
+    pub fn location_bundle(
+        &self,
+        catalog: &AddressablesCatalog,
+        loc: &ResourceLocation,
+    ) -> Option<PathBuf> {
+        let internal_id = if loc.provider_id.as_str() == resource_providers::ASSET_BUNDLE {
+            &loc.internal_id
+        } else {
+            &catalog
+                .dependencies(loc)
+                .find(|dep| dep.provider_id.as_str() == resource_providers::ASSET_BUNDLE)?
+                .internal_id
+        };
+        let path = self.evaluate_string(internal_id);
+        let path = Path::new(&path);
+        Some(
+            path.strip_prefix(self.build_folder())
+                .unwrap_or(path)
+                .to_owned(),
+        )
+    }
+
+    /// The bundle holding the asset `key` points at, and the key of its entry in the bundle's
+    /// `AssetBundle.m_Container`.
+    ///
+    /// Only `BundledAssetProvider` locations are backed by a bundle; keys with only other
+    /// providers, or with several bundled assets, are errors.
+    pub fn bundled_asset(&self, env: &impl EnvResolver, key: &str) -> Result<(PathBuf, String)> {
+        let mut bundled = Vec::new();
+        let mut other_providers = Vec::new();
+        for catalog in self.catalogs(env)? {
+            for loc in catalog.locations_of_key(key).into_iter().flatten() {
+                if loc.provider_id.as_str() != resource_providers::BUNDLED_ASSET {
+                    other_providers.push(loc.provider_name().to_owned());
+                } else if let Some(bundle) = self.location_bundle(&catalog, loc) {
+                    bundled.push((bundle, self.evaluate_string(&loc.internal_id)));
+                }
+            }
+        }
+
+        match bundled.len() {
+            0 if other_providers.is_empty() => bail!("no addressable with key '{key}'"),
+            0 => bail!(
+                "addressable '{key}' has no BundledAsset location (provider(s): {})",
+                other_providers.join(", ")
+            ),
+            1 => Ok(bundled.pop().unwrap()),
+            n => {
+                let bundles: Vec<_> = bundled
+                    .iter()
+                    .map(|(bundle, _)| bundle.display().to_string())
+                    .collect();
+                bail!(
+                    "addressable '{key}' resolves to {n} bundled assets ({})",
+                    bundles.join(", ")
+                )
+            }
+        }
     }
 
     pub fn evaluate_string(&self, str: &str) -> String {

@@ -14,7 +14,7 @@ use rabex::files::SerializedFile;
 use rabex::files::bundlefile::{BundleFileReader, ExtractionConfig};
 use rabex::files::serializedfile::builder::SerializedFileBuilder;
 use rabex::objects::TypedPPtr;
-use rabex::objects::pptr::PPtr;
+use rabex::objects::pptr::{PPtr, PathId};
 use rabex::tpk::TpkTypeTreeBlob;
 use rabex::typetree::typetree_cache::sync::TypeTreeCache;
 use rabex::typetree::{TypeTreeNode, TypeTreeProvider};
@@ -26,7 +26,7 @@ use crate::handle::SerializedFileHandle;
 use crate::resolver::{EnvResolver, GameFiles};
 use crate::typetree_generator_cache::TypeTreeGeneratorCache;
 use crate::unity::types::{
-    BuildSettings, MonoManager, MonoScript, PreloadData, ResourceManager, TagManager,
+    AssetBundle, BuildSettings, MonoManager, MonoScript, PreloadData, ResourceManager, TagManager,
 };
 
 /// Owned or mmap-backed bytes
@@ -511,6 +511,28 @@ impl<R: EnvResolver, P: TypeTreeProvider> Environment<R, P> {
             &ExtractionConfig::default().with_fallback_unity_version(self.unity_version()?.clone()),
         )?;
         Ok(reader)
+    }
+
+    /// The main `SerializedFile` of the bundle holding the asset `key` points at, and the
+    /// asset's path id in it.
+    pub fn load_addressable(&self, key: &str) -> Result<(SerializedFileHandle<'_, R, P>, PathId)> {
+        let addressables = self
+            .addressables()?
+            .context("this game has no addressables")?;
+        let (bundle, container_key) = addressables.bundled_asset(&self.game_files, key)?;
+        let file = self.load_addressables_bundle_content(&bundle)?;
+
+        let asset_bundle = file
+            .objects_of::<AssetBundle>()
+            .next()
+            .with_context(|| format!("{} has no AssetBundle object", bundle.display()))?
+            .read()?;
+        let asset = asset_bundle
+            .m_Container
+            .get(&container_key)
+            .map(|entry| entry.asset.m_PathID)
+            .with_context(|| format!("AssetBundle container has no entry '{container_key}'"))?;
+        Ok((file, asset))
     }
 
     /// Loads the main `SerializedFile` from an assetbundle.
