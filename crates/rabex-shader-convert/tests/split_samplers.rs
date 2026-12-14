@@ -20,10 +20,10 @@ use rabex::files::bundlefile::{BundleFileReader, ExtractionConfig, FallbackUnity
 use rabex::objects::ClassId;
 use rabex::tpk::TpkTypeTreeBlob;
 use rabex::typetree::typetree_cache::sync::TypeTreeCache;
+use rabex_shader::split_samplers::split_combined_samplers;
 use rabex_shader::vulkan::VulkanProgram;
 use rabex_shader::{Platform, Shader, SubProgramView};
 use rabex_shader_convert::spirv::{Resource, ResourceKind, resources};
-use rabex_shader_convert::split_samplers::split_combined_samplers;
 
 /// The fixtures mix both shapes in one bundle, and they are in the repository.
 const FIXTURES: &str = concat!(

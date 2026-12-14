@@ -26,6 +26,7 @@ pub mod compute_types;
 pub mod d3d;
 pub mod dxbc;
 pub mod params;
+pub mod split_samplers;
 pub mod types;
 pub mod unity;
 pub mod variants;

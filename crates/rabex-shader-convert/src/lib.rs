@@ -8,7 +8,6 @@ use rabex_shader::Stage;
 
 pub mod backend;
 pub mod spirv;
-pub mod split_samplers;
 pub mod target;
 pub mod vulkan_bindings;
 

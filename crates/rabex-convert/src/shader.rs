@@ -394,7 +394,7 @@ fn downport_vulkan_program(code: &[u8]) -> Result<Option<DownportedProgram>> {
     for (slot, stage) in program.stages.iter_mut().enumerate() {
         let Some(stage) = stage else { continue };
         let mut words = smolv::decode(&stage.smolv)?;
-        let split = rabex_shader_convert::split_samplers::split_combined_samplers(&mut words)?;
+        let split = rabex_shader::split_samplers::split_combined_samplers(&mut words)?;
         if split.is_empty() {
             continue;
         }
