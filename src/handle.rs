@@ -112,22 +112,22 @@ impl<'a, R: EnvResolver, P: TypeTreeProvider> SerializedFileHandle<'a, R, P> {
             })
     }
 
+    /// The MonoBehaviours whose script `filter` accepts, possibly none; each script of the file's script table is
+    /// read once instead of once per object.
+    pub fn script_objects<T>(
+        &self,
+        filter: impl ScriptFilter,
+    ) -> Result<impl Iterator<Item = ObjectRefHandle<'a, T, R, P>>> {
+        let scripts = self.matching_scripts(&filter)?;
+        Ok(self.objects_with_scripts(scripts))
+    }
+
+    /// Like [`Self::script_objects`], but fails when no script of the file matches.
     pub fn scripts<T>(
         &self,
         filter: impl ScriptFilter,
     ) -> Result<impl Iterator<Item = ObjectRefHandle<'a, T, R, P>>> {
-        // A file can list the same script more than once in m_ScriptTypes.
-        let mut scripts = Vec::new();
-        for &script_type in self.file.m_ScriptTypes.as_deref().unwrap_or_default() {
-            let script_data = self.env.deref_read(
-                PPtr::from(script_type).typed::<MonoScript>(),
-                self.file,
-                &mut self.reader(),
-            )?;
-            if filter.matches(&script_data) {
-                scripts.push(PPtr::from(script_type));
-            }
-        }
+        let scripts = self.matching_scripts(&filter)?;
         if scripts.is_empty() {
             let found = self
                 .file
@@ -149,14 +149,36 @@ impl<'a, R: EnvResolver, P: TypeTreeProvider> SerializedFileHandle<'a, R, P> {
             bail!("Script {filter} was not found in serialized file.\nFound {found}",)
         }
 
-        Ok(self
-            .objects_of::<MonoBehaviour>()
+        Ok(self.objects_with_scripts(scripts))
+    }
+
+    fn matching_scripts(&self, filter: &impl ScriptFilter) -> Result<Vec<PPtr>> {
+        // A file can list the same script more than once in m_ScriptTypes.
+        let mut scripts = Vec::new();
+        for &script_type in self.file.m_ScriptTypes.as_deref().unwrap_or_default() {
+            let script_data = self.env.deref_read(
+                PPtr::from(script_type).typed::<MonoScript>(),
+                self.file,
+                &mut self.reader(),
+            )?;
+            if filter.matches(&script_data) {
+                scripts.push(PPtr::from(script_type));
+            }
+        }
+        Ok(scripts)
+    }
+
+    fn objects_with_scripts<T>(
+        &self,
+        scripts: Vec<PPtr>,
+    ) -> impl Iterator<Item = ObjectRefHandle<'a, T, R, P>> {
+        self.objects_of::<MonoBehaviour>()
             .filter(move |mb| {
                 self.file
                     .script_type(mb.object.info)
                     .is_some_and(|script| scripts.contains(&script))
             })
-            .map(|mb| mb.cast_owned::<T>()))
+            .map(|mb| mb.cast_owned::<T>())
     }
 
     pub fn deref<T>(&self, pptr: TypedPPtr<T>) -> Result<ObjectRefHandle<'a, T, R, P>>
