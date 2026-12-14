@@ -40,6 +40,15 @@ impl TextureFormat {
     }
 }
 
+/// A rectangle of a texture in pixels, top-down.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Region {
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
 /// Unity `Texture2D`, trimmed to the fields decoding needs.
 #[derive(Debug, Deserialize)]
 #[allow(non_snake_case)]
@@ -98,6 +107,18 @@ impl Texture2D {
             pixels,
         )
     }
+
+    /// Decode only `region` of `pixels`; the same as cropping [`Self::decode`], but block-compressed
+    /// formats only decode the blocks under `region`.
+    pub fn decode_region(&self, pixels: &[u8], region: Region) -> Result<RgbaImage> {
+        decode_region(
+            self.m_TextureFormat,
+            self.m_Width as u32,
+            self.m_Height as u32,
+            pixels,
+            region,
+        )
+    }
 }
 
 /// Decode a pixel buffer into a top-down RGBA image.
@@ -121,6 +142,37 @@ pub fn decode(format: i32, width: u32, height: u32, data: &[u8]) -> Result<RgbaI
             block(width, height, data, texture2ddecoder::decode_unity_crunch)
         }
     }
+}
+
+/// Decode `region` of a pixel buffer into a top-down RGBA image.
+pub fn decode_region(
+    format: i32,
+    width: u32,
+    height: u32,
+    data: &[u8],
+    region: Region,
+) -> Result<RgbaImage> {
+    ensure!(
+        region.x + region.width <= width && region.y + region.height <= height,
+        "{region:?} outside the {width}x{height} texture"
+    );
+    let block_decoder: BlockDecoder = match TextureFormat::from_id(format) {
+        Some(TextureFormat::Dxt1) => (8, texture2ddecoder::decode_bc1_block),
+        Some(TextureFormat::Dxt5) => (16, texture2ddecoder::decode_bc3_block),
+        Some(TextureFormat::Bc7) => (16, texture2ddecoder::decode_bc7_block),
+        // uncompressed formats are cheap to convert whole, crunched ones only decompress whole
+        _ => {
+            let full = decode(format, width, height, data)?;
+            let Region {
+                x,
+                y,
+                width,
+                height,
+            } = region;
+            return Ok(image::imageops::crop_imm(&full, x, y, width, height).to_image());
+        }
+    };
+    block_region(width, height, data, block_decoder, region)
 }
 
 /// Encode an RGBA image as PNG bytes.
@@ -165,11 +217,14 @@ fn uncompressed(
 }
 
 /// A block decoder: input blocks, image size in blocks, output pixels.
-type BlockDecoder = fn(&[u8], usize, usize, &mut [u32]) -> Result<(), &'static str>;
+type ImageDecoder = fn(&[u8], usize, usize, &mut [u32]) -> Result<(), &'static str>;
+
+/// Bytes per 4x4 block, and a decoder of one block into row-major little-endian BGRA.
+type BlockDecoder = (usize, fn(&[u8], &mut [u32]));
 
 /// Block-compressed layouts decoded via `texture2ddecoder`, whose output
 /// is little-endian BGRA.
-fn block(width: u32, height: u32, data: &[u8], decoder: BlockDecoder) -> Result<RgbaImage> {
+fn block(width: u32, height: u32, data: &[u8], decoder: ImageDecoder) -> Result<RgbaImage> {
     let (w, h) = (width as usize, height as usize);
     let mut buf = vec![0u32; w * h];
     decoder(data, w, h, &mut buf).map_err(anyhow::Error::msg)?;
@@ -238,4 +293,50 @@ mod tests {
         assert_eq!(img.get_pixel(0, 0).0, [255, 0, 0, 255]);
         assert_eq!(img.get_pixel(1, 0).0, [68, 34, 17, 136]);
     }
+}
+
+/// Like [`block`], but decodes only the blocks under `region`.
+fn block_region(
+    width: u32,
+    height: u32,
+    data: &[u8],
+    (block_bytes, decode_block): BlockDecoder,
+    region: Region,
+) -> Result<RgbaImage> {
+    let (w, h) = (width as usize, height as usize);
+    let blocks_x = w.div_ceil(4);
+    ensure!(
+        data.len() >= blocks_x * h.div_ceil(4) * block_bytes,
+        "texture data too short: {} < {}",
+        data.len(),
+        blocks_x * h.div_ceil(4) * block_bytes
+    );
+
+    // stored rows run bottom-up, `region` top-down
+    let (x0, x1) = (region.x as usize, (region.x + region.width) as usize);
+    let (y0, y1) = (
+        h - (region.y + region.height) as usize,
+        h - region.y as usize,
+    );
+    let mut img = RgbaImage::new(region.width, region.height);
+    let mut buf = [0u32; 16];
+    for by in y0 / 4..y1.div_ceil(4) {
+        for bx in x0 / 4..x1.div_ceil(4) {
+            let offset = (by * blocks_x + bx) * block_bytes;
+            decode_block(&data[offset..offset + block_bytes], &mut buf);
+            for (i, pixel) in buf.iter().enumerate() {
+                let (x, y) = (bx * 4 + i % 4, by * 4 + i / 4);
+                if !(x0..x1).contains(&x) || !(y0..y1).contains(&y) {
+                    continue;
+                }
+                let [b, g, r, a] = pixel.to_le_bytes();
+                img.put_pixel(
+                    (x - x0) as u32,
+                    (y1 - 1 - y) as u32,
+                    image::Rgba([r, g, b, a]),
+                );
+            }
+        }
+    }
+    Ok(img)
 }

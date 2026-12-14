@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use anyhow::{Context, Result, ensure};
 use rabex::objects::ClassId;
-use rabex_texture::Texture2D;
+use rabex_texture::{Region, RgbaImage, Texture2D};
 use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
@@ -79,6 +79,49 @@ fn decoded_textures_match_unity() -> Result<()> {
                             entry.name
                         ));
                     }
+                }
+            }
+        }
+    }
+    assert_eq!(failures, Vec::<String>::new());
+    Ok(())
+}
+
+#[test]
+fn decoded_regions_match_cropped_textures() -> Result<()> {
+    let mut failures = Vec::new();
+    for group in common::groups::<Manifest>("textures")? {
+        let version = &group.manifest.unity_version;
+        for (_, texture) in group.objects::<Texture2D>(ClassId::Texture2D)? {
+            let pixels = group.pixels(&texture)?;
+            let full = texture.decode(&pixels)?;
+            let (w, h) = (full.width(), full.height());
+            let regions = [
+                Region {
+                    x: 0,
+                    y: 0,
+                    width: w,
+                    height: h,
+                },
+                // off the 4x4 block grid on every side
+                Region {
+                    x: w / 5 + 1,
+                    y: h / 3 + 2,
+                    width: w / 2 + 1,
+                    height: h / 2 - 1,
+                },
+            ];
+            for region in regions {
+                let expected: RgbaImage = image::imageops::crop_imm(
+                    &full,
+                    region.x,
+                    region.y,
+                    region.width,
+                    region.height,
+                )
+                .to_image();
+                if texture.decode_region(&pixels, region)? != expected {
+                    failures.push(format!("{version} {} {region:?}", texture.m_Name));
                 }
             }
         }

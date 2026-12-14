@@ -4,7 +4,7 @@ use anyhow::{Context, Result, bail, ensure};
 use rabex::objects::TypedPPtr;
 use serde::Deserialize;
 
-use crate::{RgbaImage, Texture2D};
+use crate::{Region, RgbaImage, Texture2D};
 
 /// Unity `Sprite`, trimmed to the fields rendering needs.
 #[derive(Debug, Deserialize)]
@@ -172,20 +172,45 @@ pub fn render_sprite(
     render_data: &SpriteRenderData,
     texture: &RgbaImage,
 ) -> Result<RgbaImage> {
-    let settings = render_data.settings();
+    let Region {
+        x,
+        y,
+        width,
+        height,
+    } = texture_region(render_data, texture.width(), texture.height())?;
+    let crop = image::imageops::crop_imm(texture, x, y, width, height).to_image();
+    render_sprite_from_region(sprite, render_data, crop)
+}
 
+/// The part of a `texture_width`x`texture_height` texture that `render_data.textureRect` covers.
+pub fn texture_region(
+    render_data: &SpriteRenderData,
+    texture_width: u32,
+    texture_height: u32,
+) -> Result<Region> {
     let tr = render_data.textureRect;
-    let (crop_w, crop_h) = (tr.width.round() as u32, tr.height.round() as u32);
-    // The texture is decoded top-down, textureRect is y-up.
-    let crop_x = tr.x.round() as u32;
-    let crop_y = (texture.height() as f32 - tr.y - tr.height).round() as u32;
+    // textureRect is y-up
+    let region = Region {
+        x: tr.x.round() as u32,
+        y: (texture_height as f32 - tr.y - tr.height).round() as u32,
+        width: tr.width.round() as u32,
+        height: tr.height.round() as u32,
+    };
     ensure!(
-        crop_x + crop_w <= texture.width() && crop_y + crop_h <= texture.height(),
-        "textureRect outside the {}x{} texture",
-        texture.width(),
-        texture.height()
+        region.x + region.width <= texture_width && region.y + region.height <= texture_height,
+        "textureRect outside the {texture_width}x{texture_height} texture"
     );
-    let crop = image::imageops::crop_imm(texture, crop_x, crop_y, crop_w, crop_h).to_image();
+    Ok(region)
+}
+
+/// [`render_sprite`] from only the [`texture_region`] of the texture, e.g. from
+/// [`Texture2D::decode_region`].
+pub fn render_sprite_from_region(
+    sprite: &Sprite,
+    render_data: &SpriteRenderData,
+    crop: RgbaImage,
+) -> Result<RgbaImage> {
+    let settings = render_data.settings();
 
     // Verified against UnityPy's output on Hollow Knight: Silksong's map atlases.
     let trimmed = match (settings.packed, settings.rotation) {
